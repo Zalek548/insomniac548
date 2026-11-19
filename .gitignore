@@ -1,0 +1,9 @@
+# Artefatos de build (reconstruidos com build.ps1)
+*.exe
+*.pdb
+*.obj
+
+# Imagens de checagem geradas
+exe_icon_check.png
+
+# Mantemos no repo: *.cs, insomniac.ico, icons_preview.png, README.md, build.ps1
