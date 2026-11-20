@@ -4,15 +4,17 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Media;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
-// GdiPrank - susto visual INOFENSIVO em estilo GDI (look de "screen-destroyer" trojan).
+// Insomniac548 - susto visual INOFENSIVO em estilo GDI (look de "screen-destroyer").
 // SEGURO POR DESIGN:
-//  - Tira um PRINT da area de trabalho no inicio; TODOS os efeitos sao sobre essa IMAGEM.
-//    Desktop real, arquivos, registro, MBR e boot NUNCA sao tocados. So desenho + som.
-//  - Tela cheia. Fecha sozinho em 180s. ESC fecha a qualquer momento (saida de seguranca).
-//  - O logo do Windows e os icones sao DESENHADOS em GDI (nao usam arquivos de marca).
+//  - Camada TRANSPARENTE que deixa o clique passar: voce continua usando o PC enquanto roda.
+//  - Desenha os efeitos POR CIMA; captura um print so pra fazer o "fantasma" de derretimento.
+//    Nao toca em arquivos, registro, MBR nem boot. So desenho, som e um leve tremor do mouse.
+//  - Comeca FRACO e sobe a intensidade ao longo de 600s (10 min); fecha sozinho no fim.
+//  - ESC fecha a qualquer momento (lido globalmente, pois a janela fica sem foco).
 class GdiPrank
 {
     [STAThread]
@@ -21,93 +23,112 @@ class GdiPrank
 
 class PrankForm : Form
 {
+    // ---- interop (overlay por-pixel + mouse + ESC global) ----
+    [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; public POINT(int a, int b) { X = a; Y = b; } }
+    [StructLayout(LayoutKind.Sequential)] struct SIZE { public int cx, cy; public SIZE(int a, int b) { cx = a; cy = b; } }
+    [StructLayout(LayoutKind.Sequential)] struct BLENDFUNCTION { public byte Op, Flags, Alpha, AlphaFormat; }
+    [DllImport("user32.dll", SetLastError = true)] static extern bool UpdateLayeredWindow(IntPtr h, IntPtr dst, ref POINT pdst, ref SIZE ps, IntPtr src, ref POINT psrc, int key, ref BLENDFUNCTION bf, int flags);
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr o);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr o);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vKey);
+
     readonly Random rnd = new Random();
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
     readonly DateTime start = DateTime.Now;
-    const int DurationSeconds = 180;
+    const int DurationSeconds = 600;
 
-    Bitmap original, work, trail;
-    Graphics workG, trailG;
-    int frame = 0;
+    Bitmap original;          // print inicial (opaco) - fonte do derretimento/interferencia
+    Bitmap frameBmp, damage;  // frame por-pixel; damage acumula a destruicao (ARGB)
+    Graphics frameG, damageG;
+    int W, H, frame = 0;
+    double intensity = 0;     // 0 (fraco) -> 1 (caos)
 
-    double angleXW = 0, angleYZ = 0, angleXY = 0;
-    double cubeCX, cubeCY, cubeVX = 9.0, cubeVY = 6.5;
-    const int CubeHalf = 160;
-
-    // enxame de X em cacho (estilo do video)
-    double swCX, swCY, swVX = 5.5, swVY = -4.5;
-    PointF[] swOff;
-    // onda de distorcao (meltdown)
+    double angleXW, angleYZ, angleXY;
+    double cubeCX, cubeCY, cubeVX = 15.0, cubeVY = 11.0;
+    const int CubeHalf = 150;
+    double swCX, swCY, swVX = 5.5, swVY = -4.5; PointF[] swOff;
     bool warpOn = false; int warpFrame = 0;
+    double meltGrow = 0;      // o derretimento desliza mais pra baixo com o tempo
+    float[] meltFactor;
 
     readonly List<FakeError> errors = new List<FakeError>();
     readonly List<int[]> ripples = new List<int[]>();
     volatile bool running = true;
     bool bsodOn = false; int bsodFrame = 0; int bsodPct = 0;
 
-    bool fxScan, fxMatrix, fxSpiral, fxCursors, fxBars, fxBanner, fxWheel, fxRipple;
+    bool fxScan, fxMatrix, fxSpiral, fxBanner, fxWheel;
     int cols; int[] my; int[] mspd;
     static readonly string GLYPHS = "01<>[]{}#@$%&XZ548AsH3ITWN*/\\|";
-    PointF[] cur; PointF[] curV;
-    // icones de desktop flutuando
     PointF[] ico; PointF[] icoV; int[] icoT;
     int bannerX; int bannerIdx = 0;
-    readonly string[] banners = { "ZALEK548", "INSOMINIAC.EXE", "SYSTEM CORRUPTED", "AsH3", "NO ESCAPE", "GOTCHA" };
+    readonly string[] banners = { "ZALEK548", "INSOMNIAC.EXE", "SYSTEM CORRUPTED", "AsH3", "NO ESCAPE" };
 
     readonly string[] titles = { "Erro Critico do Sistema", "System32", "KERNEL FAULT",
-        "Windows", "Insominiac.exe", "ntoskrnl.exe", "Zalek548", "explorer.exe" };
+        "Windows", "Insomniac.exe", "ntoskrnl.exe", "Zalek548", "explorer.exe" };
     readonly string[] bodies = {
         "Um erro inesperado ocorreu.\n0x000000CE (0xFADED, 0xDEAD)",
         "O sistema encontrou um problema e\nprecisa ser reiniciado.",
-        "Insominiac.exe parou de funcionar.",
+        "Insomniac.exe parou de funcionar.",
         "Zalek548 injetou-se em explorer.exe.\nNao foi possivel continuar.",
         "A instancia de Zalek548 nao pode\nser finalizada pelo usuario.",
         "STOP: C0000221\nImagem corrompida." };
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= 0x80000 | 0x20 | 0x08000000 | 0x80; // LAYERED | TRANSPARENT | NOACTIVATE | TOOLWINDOW
+            return cp;
+        }
+    }
+    protected override bool ShowWithoutActivation { get { return true; } }
 
     public PrankForm()
     {
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         Bounds = Screen.PrimaryScreen.Bounds;
-        TopMost = true; ShowInTaskbar = false; BackColor = Color.Black;
-        DoubleBuffered = true; KeyPreview = true; Cursor.Hide();
+        W = Bounds.Width; H = Bounds.Height;
+        TopMost = true; ShowInTaskbar = false;
 
-        original = new Bitmap(Bounds.Width, Bounds.Height);
-        using (var g = Graphics.FromImage(original))
-            g.CopyFromScreen(Bounds.Location, Point.Empty, original.Size);
-        work = (Bitmap)original.Clone();
-        workG = Graphics.FromImage(work); workG.SmoothingMode = SmoothingMode.HighSpeed;
-        trail = new Bitmap(Bounds.Width, Bounds.Height, PixelFormat.Format32bppArgb);
-        trailG = Graphics.FromImage(trail);
+        original = new Bitmap(W, H);
+        using (var g = Graphics.FromImage(original)) g.CopyFromScreen(Bounds.Location, Point.Empty, original.Size);
+        frameBmp = new Bitmap(W, H, PixelFormat.Format32bppArgb);
+        frameG = Graphics.FromImage(frameBmp); frameG.SmoothingMode = SmoothingMode.HighSpeed;
+        damage = new Bitmap(W, H, PixelFormat.Format32bppArgb);
+        damageG = Graphics.FromImage(damage); damageG.SmoothingMode = SmoothingMode.HighSpeed;
 
-        cubeCX = Width / 2.0; cubeCY = Height / 2.0;
-
-        cols = Width / 16; my = new int[cols]; mspd = new int[cols];
-        for (int i = 0; i < cols; i++) { my[i] = rnd.Next(Height); mspd[i] = rnd.Next(16, 44); }
-        cur = new PointF[30]; curV = new PointF[30];
-        for (int i = 0; i < cur.Length; i++)
-        { cur[i] = new PointF(rnd.Next(Width), rnd.Next(Height)); curV[i] = new PointF(rnd.Next(-12, 12), rnd.Next(-12, 12)); }
+        cubeCX = W / 2.0; cubeCY = H / 2.0;
+        meltFactor = new float[W / 5 + 2];
+        for (int i = 0; i < meltFactor.Length; i++) meltFactor[i] = 0.4f + (float)rnd.NextDouble() * 0.6f;
+        cols = W / 16; my = new int[cols]; mspd = new int[cols];
+        for (int i = 0; i < cols; i++) { my[i] = rnd.Next(H); mspd[i] = rnd.Next(16, 44); }
         ico = new PointF[18]; icoV = new PointF[18]; icoT = new int[18];
-        for (int i = 0; i < ico.Length; i++)
-        { ico[i] = new PointF(rnd.Next(Width), rnd.Next(Height)); icoV[i] = new PointF(rnd.Next(-6, 7), rnd.Next(-6, 7)); icoT[i] = rnd.Next(WinIcons.Count); }
-        swCX = Width / 3.0; swCY = Height / 3.0;
-        swOff = new PointF[24];
+        for (int i = 0; i < ico.Length; i++) { ico[i] = new PointF(rnd.Next(W), rnd.Next(H)); icoV[i] = new PointF(rnd.Next(-6, 7), rnd.Next(-6, 7)); icoT[i] = rnd.Next(WinIcons.Count); }
+        swCX = W / 3.0; swCY = H / 3.0; swOff = new PointF[24];
         for (int i = 0; i < swOff.Length; i++) swOff[i] = new PointF(rnd.Next(-70, 70), rnd.Next(-70, 70));
         Rescene();
 
-        timer.Interval = 30; timer.Tick += (s, e) => OnTick(); timer.Start();
-        KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Close(); };
+        timer.Interval = 33; timer.Tick += (s, e) => OnTick(); timer.Start();
         FormClosing += (s, e) => { running = false; };
         new Thread(SoundLoop) { IsBackground = true }.Start();
         new Thread(DroneLoop) { IsBackground = true }.Start();
     }
 
+    protected override void OnShown(EventArgs e) { base.OnShown(e); Push(); }
+
     void Rescene()
     {
-        fxScan = rnd.Next(100) < 55; fxMatrix = rnd.Next(100) < 55; fxSpiral = rnd.Next(100) < 45;
-        fxCursors = rnd.Next(100) < 50; fxBars = rnd.Next(100) < 60; fxBanner = rnd.Next(100) < 55;
-        fxWheel = rnd.Next(100) < 45; fxRipple = rnd.Next(100) < 60;
-        bannerIdx = rnd.Next(banners.Length); bannerX = Width;
+        fxScan = rnd.Next(100) < 60; fxMatrix = rnd.Next(100) < 55; fxSpiral = rnd.Next(100) < 45;
+        fxBanner = rnd.Next(100) < 55; fxWheel = rnd.Next(100) < 40;
+        bannerIdx = rnd.Next(banners.Length); bannerX = W;
     }
 
     static Color Hue(double h, int alpha)
@@ -122,7 +143,7 @@ class PrankForm : Form
         return Color.FromArgb(alpha, (int)(r * 255), (int)(g * 255), (int)(b * 255));
     }
 
-    // ---------- AUDIO ----------
+    // ================= AUDIO (em fases) =================
     void SoundLoop()
     {
         var r = new Random();
@@ -131,16 +152,33 @@ class PrankForm : Form
             try
             {
                 if (bsodOn) { Console.Beep(r.Next(90, 150), 500); Thread.Sleep(120); continue; }
-                switch (r.Next(6))
+                double t = intensity;
+                if (t < 0.15) { if (r.Next(3) == 0) Console.Beep(r.Next(70, 130), r.Next(160, 320)); Thread.Sleep(r.Next(600, 1400)); }
+                else if (t < 0.4) { if (r.Next(2) == 0) Console.Beep(r.Next(150, 900), r.Next(20, 45)); else SystemSounds.Asterisk.Play(); Thread.Sleep(r.Next(300, 800)); }
+                else if (t < 0.7)
                 {
-                    case 0: for (int f = 400; f < 1900 && running; f += 120) Console.Beep(f, 28); break;
-                    case 1: for (int f = 1900; f > 400 && running; f -= 120) Console.Beep(f, 28); break;
-                    case 2: for (int i = 0; i < 8 && running; i++) Console.Beep(r.Next(150, 3400), 22); break;
-                    case 3: Console.Beep(r.Next(110, 260), 300); SystemSounds.Hand.Play(); break;
-                    case 4: SystemSounds.Exclamation.Play(); Thread.Sleep(60); SystemSounds.Asterisk.Play(); break;
-                    case 5: for (int i = 0; i < 4 && running; i++) { Console.Beep(2200, 35); Console.Beep(900, 35); } break;
+                    switch (r.Next(4))
+                    {
+                        case 0: for (int f = 500; f < 1500 && running; f += 160) Console.Beep(f, 28); break;
+                        case 1: for (int i = 0; i < 6 && running; i++) Console.Beep(r.Next(180, 2200), 22); break;
+                        case 2: Console.Beep(r.Next(110, 260), 280); SystemSounds.Hand.Play(); break;
+                        default: SystemSounds.Exclamation.Play(); break;
+                    }
+                    Thread.Sleep(r.Next(150, 450));
                 }
-                Thread.Sleep(r.Next(70, 320));
+                else
+                {
+                    switch (r.Next(6))
+                    {
+                        case 0: for (int f = 400; f < 1900 && running; f += 110) Console.Beep(f, 26); break;
+                        case 1: for (int f = 1900; f > 400 && running; f -= 110) Console.Beep(f, 26); break;
+                        case 2: for (int i = 0; i < 9 && running; i++) Console.Beep(r.Next(150, 3400), 20); break;
+                        case 3: Console.Beep(r.Next(100, 240), 300); SystemSounds.Hand.Play(); break;
+                        case 4: SystemSounds.Exclamation.Play(); Thread.Sleep(50); SystemSounds.Asterisk.Play(); break;
+                        default: for (int i = 0; i < 5 && running; i++) { Console.Beep(2300, 32); Console.Beep(880, 32); } break;
+                    }
+                    Thread.Sleep(r.Next(50, 200));
+                }
             }
             catch { Thread.Sleep(200); }
         }
@@ -150,238 +188,187 @@ class PrankForm : Form
     {
         var r = new Random();
         while (running)
-        { try { if (!bsodOn) Console.Beep(r.Next(70, 120), 260); Thread.Sleep(r.Next(260, 620)); } catch { Thread.Sleep(300); } }
+        { try { double t = intensity; if (!bsodOn && t > 0.1) Console.Beep(r.Next(55, 105), (int)(200 + 130 * t)); Thread.Sleep((int)(r.Next(300, 700) * (1.3 - 0.8 * t))); } catch { Thread.Sleep(300); } }
     }
 
-    // ---------- UPDATE ----------
+    // ================= UPDATE =================
     void OnTick()
     {
         if (!running) return;
-        if ((DateTime.Now - start).TotalSeconds >= DurationSeconds) { running = false; timer.Stop(); Close(); return; }
+        if ((GetAsyncKeyState(0x1B) & 0x8000) != 0) { running = false; timer.Stop(); Close(); return; } // ESC global
+        double elapsed = (DateTime.Now - start).TotalSeconds;
+        if (elapsed >= DurationSeconds) { running = false; timer.Stop(); Close(); return; }
         frame++;
-        angleXW += 0.05; angleYZ += 0.038; angleXY += 0.028;
+        double t = elapsed / DurationSeconds; if (t > 1) t = 1; intensity = t;
+
+        // mouse treme (fraco cedo, forte tarde) - sem travar: so um empurraozinho
+        if (frame % 2 == 0)
+        {
+            POINT p; if (GetCursorPos(out p)) { int j = (int)(2 + 8 * t); SetCursorPos(p.X + rnd.Next(-j, j + 1), p.Y + rnd.Next(-j, j + 1)); }
+        }
+
+        // derretimento desliza mais pra baixo
+        meltGrow += 0.12 + 0.9 * t; double meltCap = H * 0.55; if (meltGrow > meltCap) meltGrow = meltCap;
+
+        double rspeed = 0.9 + 1.7 * t;
+        angleXW += 0.06 * rspeed; angleYZ += 0.045 * rspeed; angleXY += 0.033 * rspeed;
         if (frame % 180 == 0) Rescene();
 
-        cubeCX += cubeVX; cubeCY += cubeVY;
+        double cspd = 0.8 + 1.7 * t;
+        cubeCX += cubeVX * cspd; cubeCY += cubeVY * cspd;
         if (cubeCX < CubeHalf) { cubeCX = CubeHalf; cubeVX = -cubeVX; }
-        if (cubeCX > Width - CubeHalf) { cubeCX = Width - CubeHalf; cubeVX = -cubeVX; }
+        if (cubeCX > W - CubeHalf) { cubeCX = W - CubeHalf; cubeVX = -cubeVX; }
         if (cubeCY < CubeHalf) { cubeCY = CubeHalf; cubeVY = -cubeVY; }
-        if (cubeCY > Height - CubeHalf) { cubeCY = Height - CubeHalf; cubeVY = -cubeVY; }
-        StampInvert((int)cubeCX, (int)cubeCY, 95);
-        CorrodeAt((int)cubeCX, (int)cubeCY, 85, 12);
+        if (cubeCY > H - CubeHalf) { cubeCY = H - CubeHalf; cubeVY = -cubeVY; }
+        // rastro do cubo: efeitos aleatorios (so quando o cubo ja apareceu)
+        if (t > 0.3) CubeTrail((int)cubeCX, (int)cubeCY, t);
 
-        // enxame de X em cacho, quicando
-        swCX += swVX; swCY += swVY;
-        if (swCX < 90) { swCX = 90; swVX = -swVX; }
-        if (swCX > Width - 90) { swCX = Width - 90; swVX = -swVX; }
-        if (swCY < 90) { swCY = 90; swVY = -swVY; }
-        if (swCY > Height - 90) { swCY = Height - 90; swVY = -swVY; }
-        CorrodeAt((int)swCX, (int)swCY, 75, 8);
-
-        // onda de distorcao (meltdown) a cada ~13s por ~4s
-        if (!bsodOn && !warpOn && frame % 390 == 230) { warpOn = true; warpFrame = 0; }
-        if (warpOn) { warpFrame++; if (warpFrame > 120) warpOn = false; }
-
-        if (!bsodOn && frame % 430 == 0) { bsodOn = true; bsodFrame = 0; bsodPct = 0; }
-        if (bsodOn)
+        if (t > 0.5)
         {
-            bsodFrame++;
-            if (bsodFrame % 5 == 0 && bsodPct < 100) bsodPct += rnd.Next(1, 5);
-            if (bsodFrame > 100) bsodOn = false;
+            swCX += swVX; swCY += swVY;
+            if (swCX < 90) { swCX = 90; swVX = -swVX; } if (swCX > W - 90) { swCX = W - 90; swVX = -swVX; }
+            if (swCY < 90) { swCY = 90; swVY = -swVY; } if (swCY > H - 90) { swCY = H - 90; swVY = -swVY; }
+            DamageCorrode((int)swCX, (int)swCY, 75, (int)(6 * t));
         }
+
+        int warpEvery = (int)(1100 - 820 * t); if (warpEvery < 200) warpEvery = 200;
+        if (!bsodOn && !warpOn && t > 0.08 && frame % warpEvery == 40) { warpOn = true; warpFrame = 0; }
+        if (warpOn) { warpFrame++; if (warpFrame > 110) warpOn = false; }
+
+        if (!bsodOn && t > 0.6 && frame % 520 == 0) { bsodOn = true; bsodFrame = 0; bsodPct = 0; }
+        if (bsodOn) { bsodFrame++; if (bsodFrame % 5 == 0 && bsodPct < 100) bsodPct += rnd.Next(1, 5); if (bsodFrame > 95) bsodOn = false; }
         else
         {
-            Corrode(14 + frame / 15); MeltStep();
-            if (frame % 4 == 0) BlockGlitch(3);
-            if (fxRipple && frame % 14 == 0) ripples.Add(new int[] { rnd.Next(Width), rnd.Next(Height), frame });
-            while (ripples.Count > 0 && frame - ripples[0][2] > 55) ripples.RemoveAt(0);
-            if (frame % 20 == 0 && errors.Count < 16)
-                errors.Add(new FakeError(
-                    new PointF(rnd.Next(Math.Max(1, Width - 400)), rnd.Next(Math.Max(1, Height - 180))),
-                    new PointF(rnd.Next(-3, 4) + 0.5f, rnd.Next(-3, 4) + 0.5f),
-                    titles[rnd.Next(titles.Length)], bodies[rnd.Next(bodies.Length)], rnd.Next(3)));
-            foreach (var er in errors) er.Update(Width, Height);
-            // icones flutuando
-            for (int i = 0; i < ico.Length; i++)
-            {
-                ico[i].X += icoV[i].X; ico[i].Y += icoV[i].Y;
-                if (ico[i].X < 0 || ico[i].X > Width - 44) icoV[i].X = -icoV[i].X;
-                if (ico[i].Y < 0 || ico[i].Y > Height - 44) icoV[i].Y = -icoV[i].Y;
-            }
-            if (frame % 45 == 0) DragSmear();
+            // destruicao acumulada cresce com t (bem fraca no inicio)
+            int cor = (int)(40 * t * t); if (cor > 0) DamageCorrodeRand(cor, t);
+            if (t > 0.1 && frame % 3 == 0) DamageMeltDrip(1 + (int)(6 * t));
+            if (t > 0.18 && frame % 16 == 0) ripples.Add(new int[] { rnd.Next(W), rnd.Next(H), frame });
+            while (ripples.Count > 0 && frame - ripples[0][2] > 50) ripples.RemoveAt(0);
+            int maxErr = 1 + (int)(16 * t);
+            int spawnEvery = (int)(90 - 70 * t); if (spawnEvery < 12) spawnEvery = 12;
+            if (frame % spawnEvery == 0 && errors.Count < maxErr)
+                errors.Add(new FakeError(new PointF(rnd.Next(Math.Max(1, W - 400)), rnd.Next(Math.Max(1, H - 180))),
+                    new PointF(rnd.Next(-3, 4) + 0.5f, rnd.Next(-3, 4) + 0.5f), titles[rnd.Next(titles.Length)], bodies[rnd.Next(bodies.Length)], rnd.Next(3)));
+            foreach (var er in errors) er.Update(W, H);
+            if (t > 0.4) for (int i = 0; i < ico.Length; i++)
+            { ico[i].X += icoV[i].X; ico[i].Y += icoV[i].Y; if (ico[i].X < 0 || ico[i].X > W - 44) icoV[i].X = -icoV[i].X; if (ico[i].Y < 0 || ico[i].Y > H - 44) icoV[i].Y = -icoV[i].Y; }
         }
-        if (fxBanner) { bannerX -= 16; if (bannerX < -700) bannerX = Width; }
-        Invalidate();
+        if (fxBanner && t > 0.35) { bannerX -= (int)(10 + 12 * t); if (bannerX < -700) bannerX = W; }
+
+        RenderFrame(t);
+        Push();
     }
 
-    void StampInvert(int cx, int cy, int r)
+    // ---- escrita de dano acumulado (ARGB semi-transparente) ----
+    void DamageCorrodeRand(int n, double t)
     {
-        int x = Math.Max(0, cx - r), y = Math.Max(0, cy - r);
-        int w = Math.Min(Width - x, 2 * r), h = Math.Min(Height - y, 2 * r);
-        if (w <= 0 || h <= 0) return;
+        for (int i = 0; i < n; i++) DamageMark(rnd.Next(W), rnd.Next(H), t);
+    }
+    void DamageCorrode(int cx, int cy, int r, int n)
+    {
+        for (int i = 0; i < n; i++) DamageMark(cx + rnd.Next(-r, r), cy + rnd.Next(-r, r), intensity);
+    }
+    void DamageMark(int x, int y, double t)
+    {
+        int tp = rnd.Next(4);
+        if (tp == 0) using (var b = new SolidBrush(Color.FromArgb(rnd.Next(60, 150), 0, 0, 0))) damageG.FillEllipse(b, x, y, rnd.Next(8, 46), rnd.Next(8, 46));                 // buraco
+        else if (tp == 1) using (var b = new SolidBrush(Color.FromArgb(rnd.Next(50, 130), rnd.Next(40, 110), rnd.Next(80, 150), 20))) damageG.FillRectangle(b, x, y, rnd.Next(10, 44), rnd.Next(10, 44)); // ferrugem/arsina
+        else if (tp == 2) using (var b = new SolidBrush(Hue(frame * 5 + x, 150))) damageG.FillRectangle(b, x, y, rnd.Next(2, 6), rnd.Next(2, 6));                                 // ruido colorido
+        else using (var b = new SolidBrush(Color.FromArgb(120, rnd.Next(256), rnd.Next(256), rnd.Next(256)))) damageG.FillRectangle(b, x, y, rnd.Next(30, 140), rnd.Next(2, 6)); // interferencia horizontal
+    }
+    void DamageMeltDrip(int n)
+    {
+        for (int i = 0; i < n; i++)
+        { int x = rnd.Next(W), y = rnd.Next(H); using (var b = new SolidBrush(Color.FromArgb(rnd.Next(40, 90), rnd.Next(30, 90), rnd.Next(60, 120), 30))) damageG.FillRectangle(b, x, y, rnd.Next(2, 7), rnd.Next(30, 140)); }
+    }
+    void CubeTrail(int cx, int cy, double t)
+    {
+        int n = 2 + (int)(6 * t);
+        for (int i = 0; i < n; i++)
+        {
+            int x = cx + rnd.Next(-70, 70), y = cy + rnd.Next(-70, 70), tp = rnd.Next(3);
+            if (tp == 0) using (var b = new SolidBrush(Color.FromArgb(rnd.Next(70, 150), 0, 0, 0))) damageG.FillEllipse(b, x, y, rnd.Next(10, 40), rnd.Next(10, 40));            // derretimento/buraco
+            else if (tp == 1) using (var b = new SolidBrush(Hue(frame * 8 + x, 170))) damageG.FillRectangle(b, x - 40, y, rnd.Next(60, 180), rnd.Next(2, 7));                     // interferencia
+            else using (var b = new SolidBrush(Color.FromArgb(70, rnd.Next(256), rnd.Next(256), rnd.Next(256)))) damageG.FillRectangle(b, x, y, rnd.Next(2, 6), rnd.Next(30, 120)); // escorrido
+        }
+    }
+
+    // ================= RENDER (frame ARGB por-pixel) =================
+    void RenderFrame(double t)
+    {
+        frameG.Clear(Color.Transparent);
+        if (bsodOn) { DrawBsod(frameG); return; }
+        if (warpOn) { DrawMeltGhost(frameG, t, 60 + 90 * warpSin()); DrawInterference(frameG, t, true); }
+        else DrawMeltGhost(frameG, t, 0);
+
+        frameG.DrawImageUnscaled(damage, 0, 0);               // destruicao acumulada
+        DrawInterference(frameG, t, false);
+        if (fxWheel && t > 0.5) DrawWheel(frameG);
+        if (t > 0.18) DrawRipples(frameG);
+        if (fxSpiral && t > 0.45) DrawSpiral(frameG);
+        if (fxMatrix && t > 0.3) DrawMatrix(frameG);
+        if (fxScan && t > 0.15) DrawScanlines(frameG);
+        if (t > 0.4) for (int i = 0; i < ico.Length; i++) WinIcons.Draw(frameG, icoT[i], ico[i].X, ico[i].Y, 44);
+        foreach (var er in errors) er.Draw(frameG);
+        if (fxBanner && t > 0.35) DrawBanner(frameG);
+        if (t > 0.5) DrawSwarm(frameG);
+        if (t > 0.3) DrawXCube(frameG);                        // o cubo so aparece depois
+    }
+
+    double warpSin() { double r = Math.Min(1.0, warpFrame / 25.0) * Math.Min(1.0, (110 - warpFrame) / 25.0); return r; }
+
+    // fantasma de derretimento: tiras do print inicial deslizando pra baixo, semi-transparentes
+    void DrawMeltGhost(Graphics g, double t, double extraAmp)
+    {
+        int a = (int)(35 + 70 * t); if (a > 150) a = 150;
+        var cm = new ColorMatrix(); cm.Matrix33 = a / 255f;
+        using (var ia = new ImageAttributes())
+        {
+            ia.SetColorMatrix(cm);
+            const int sw = 5;
+            for (int x = 0; x < W; x += sw)
+            {
+                int fi = x / sw;
+                double off = meltGrow * meltFactor[fi] + extraAmp * Math.Sin(x * 0.03 + frame * 0.3);
+                int oy = (int)off; if (oy < 0) oy = 0; if (oy >= H) continue;
+                g.DrawImage(original, new Rectangle(x, oy, sw, H - oy), x, 0, sw, H - oy, GraphicsUnit.Pixel, ia);
+            }
+        }
+    }
+
+    // barras/listas de interferencia (invertidas do print) + estrias coloridas
+    void DrawInterference(Graphics g, double t, bool strong)
+    {
+        int bars = strong ? 14 : (int)(2 + 10 * t);
         var cm = new ColorMatrix(new float[][] {
             new float[]{-1,0,0,0,0}, new float[]{0,-1,0,0,0}, new float[]{0,0,-1,0,0},
-            new float[]{0,0,0,1,0},  new float[]{1,1,1,0,1} });
+            new float[]{0,0,0, strong?0.7f:0.5f,0}, new float[]{1,1,1,0,1} });
         using (var ia = new ImageAttributes())
-        { ia.SetColorMatrix(cm); var dst = new Rectangle(x, y, w, h); trailG.DrawImage(original, dst, x, y, w, h, GraphicsUnit.Pixel, ia); }
-    }
-
-    void CorrodeAt(int cx, int cy, int r, int n)
-    {
-        for (int i = 0; i < n; i++)
         {
-            int x = cx + rnd.Next(-r, r), y = cy + rnd.Next(-r, r), t = rnd.Next(3);
-            if (t == 0) using (var b = new SolidBrush(Color.FromArgb(rnd.Next(140, 255), 0, 0, 0))) workG.FillEllipse(b, x, y, rnd.Next(8, 36), rnd.Next(8, 36));
-            else if (t == 1) using (var b = new SolidBrush(Color.FromArgb(rnd.Next(100, 200), rnd.Next(30, 90), rnd.Next(90, 150), rnd.Next(10, 50)))) workG.FillRectangle(b, x, y, rnd.Next(10, 40), rnd.Next(10, 40));
-            else using (var b = new SolidBrush(Color.FromArgb(90, rnd.Next(256), rnd.Next(256), rnd.Next(256)))) workG.FillRectangle(b, x, y, rnd.Next(2, 7), rnd.Next(20, 90));
+            ia.SetColorMatrix(cm);
+            for (int i = 0; i < bars; i++)
+            {
+                int y = rnd.Next(H), h = rnd.Next(4, 26), off = rnd.Next(-40, 40), sy = Math.Max(0, Math.Min(H - h, y));
+                g.DrawImage(original, new Rectangle(off, y, W, h), 0, sy, W, h, GraphicsUnit.Pixel, ia);
+            }
         }
-    }
-
-    void Corrode(int n)
-    {
-        for (int i = 0; i < n; i++)
-        {
-            int x = rnd.Next(Width), y = rnd.Next(Height), t = rnd.Next(5);
-            if (t == 0) using (var b = new SolidBrush(Color.FromArgb(rnd.Next(120, 255), 0, 0, 0))) workG.FillEllipse(b, x, y, rnd.Next(10, 70), rnd.Next(10, 70));
-            else if (t == 1) using (var b = new SolidBrush(Color.FromArgb(rnd.Next(80, 190), rnd.Next(30, 90), rnd.Next(90, 150), rnd.Next(10, 50)))) workG.FillRectangle(b, x, y, rnd.Next(8, 50), rnd.Next(8, 50));
-            else if (t == 2) using (var b = new SolidBrush(Color.FromArgb(70, rnd.Next(256), rnd.Next(256), rnd.Next(256)))) workG.FillRectangle(b, x, y, rnd.Next(2, 8), rnd.Next(30, 160));
-            else if (t == 3) using (var b = new SolidBrush(Hue(frame * 5 + x, 200))) workG.FillRectangle(b, x, y, rnd.Next(2, 7), rnd.Next(2, 7));
-            else workG.DrawImage(work, new Rectangle(x, y, rnd.Next(40, 220), rnd.Next(2, 12)), x - rnd.Next(-30, 30), y, rnd.Next(40, 220), rnd.Next(2, 12), GraphicsUnit.Pixel);
-        }
-    }
-
-    void MeltStep()
-    {
-        for (int i = 0; i < 12; i++)
-        { int x = rnd.Next(Width - 6), w = rnd.Next(3, 7), drop = rnd.Next(4, 24); workG.DrawImage(work, new Rectangle(x, drop, w, Height - drop), x, 0, w, Height - drop, GraphicsUnit.Pixel); }
-    }
-
-    void DragSmear()
-    {
-        int x = rnd.Next(Width - 200), y = rnd.Next(Height - 150), w = rnd.Next(120, 300), h = rnd.Next(80, 200);
-        int dx = rnd.Next(-14, 14), dy = rnd.Next(-6, 16);
-        for (int i = 0; i < 30; i++) workG.DrawImage(work, new Rectangle(x + dx * i, y + dy * i, w, h), x, y, w, h, GraphicsUnit.Pixel);
-    }
-
-    // corrupcao em blocos (checkerboard / datamosh)
-    void BlockGlitch(int n)
-    {
-        for (int i = 0; i < n; i++)
-        {
-            int bw = rnd.Next(30, 150), bh = rnd.Next(20, 120);
-            int sx = rnd.Next(Width - bw), sy = rnd.Next(Height - bh);
-            int dx = rnd.Next(Width - bw), dy = rnd.Next(Height - bh);
-            workG.DrawImage(work, new Rectangle(dx, dy, bw, bh), sx, sy, bw, bh, GraphicsUnit.Pixel);
-        }
-    }
-
-    // ---------- PAINT ----------
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        Graphics g = e.Graphics;
-        if (bsodOn) { DrawBsod(g); return; }
-        if (warpOn) { DrawWarp(g); return; }
-        g.DrawImageUnscaled(work, 0, 0);
-        g.DrawImageUnscaled(trail, 0, 0);
-
-        using (var b = new SolidBrush(Hue(frame * 4, 46))) g.FillRectangle(b, 0, 0, Width, Height);
-
-        if (fxWheel) DrawWheel(g);
-        if (fxRipple) DrawRipples(g);
-        if (fxSpiral) DrawSpiral(g);
-        if (fxMatrix) DrawMatrix(g);
-        if (fxBars) DrawGlitchBars(g);
-        DrawColorStreaks(g);
-        if (fxScan) DrawScanlines(g);
-        DrawIcons(g);
-        if (fxCursors) DrawCursors(g);
-        foreach (var er in errors) er.Draw(g);
-        if (fxBanner) DrawBanner(g);
-        DrawSwarm(g);
-        DrawXCube(g);
-    }
-
-    // onda liquida de distorcao (meltdown) - tela inteira ondulando
-    void DrawWarp(Graphics g)
-    {
-        double ramp = Math.Min(1.0, warpFrame / 25.0) * Math.Min(1.0, (120 - warpFrame) / 25.0);
-        double amp = 95 * ramp + 8;
-        const int strip = 4;
-        for (int y = 0; y < Height; y += strip)
-        {
-            double off = amp * Math.Sin(y * 0.028 + frame * 0.35) + 0.4 * amp * Math.Sin(y * 0.11 - frame * 0.2);
-            g.DrawImage(work, new Rectangle((int)off, y, Width, strip), 0, y, Width, strip, GraphicsUnit.Pixel);
-        }
-        using (var b = new SolidBrush(Hue(frame * 7, 60))) g.FillRectangle(b, 0, 0, Width, Height);
-        // aneis concentricos
-        float cx = Width / 2f, cy = Height / 2f;
-        for (int i = 0; i < 26; i++)
-        {
-            float rad = (float)((frame * 10 + i * 55) % (Math.Max(Width, Height)));
-            using (var p = new Pen(Hue(i * 14 + frame * 5, 90), 3)) g.DrawEllipse(p, cx - rad, cy - rad, rad * 2, rad * 2);
-        }
-        DrawSwarm(g);
-        DrawXCube(g);
-    }
-
-    // enxame de X de erro em cacho
-    void DrawSwarm(Graphics g)
-    {
-        float breath = 1f + 0.25f * (float)Math.Sin(frame * 0.12);
-        using (var halo = new SolidBrush(Color.FromArgb(70, 0, 0, 0))) g.FillEllipse(halo, (float)swCX - 110, (float)swCY - 110, 220, 220);
-        for (int i = 0; i < swOff.Length; i++)
-        {
-            float jx = (float)(6 * Math.Sin(frame * 0.2 + i));
-            float jy = (float)(6 * Math.Cos(frame * 0.18 + i));
-            DrawErrorX(g, (float)swCX + swOff[i].X * breath + jx, (float)swCY + swOff[i].Y * breath + jy, 24);
-        }
-    }
-
-    // barras coloridas horizontais (glitch de linha)
-    void DrawColorStreaks(Graphics g)
-    {
-        for (int i = 0; i < 7; i++)
-        {
-            int y = rnd.Next(Height), h = rnd.Next(2, 9), x0 = rnd.Next(0, Width / 3);
-            using (var b = new SolidBrush(Hue(rnd.Next(360), 235))) g.FillRectangle(b, x0, y, rnd.Next(Width / 2, Width), h);
-        }
-    }
-
-    void DrawIcons(Graphics g)
-    {
-        for (int i = 0; i < ico.Length; i++) WinIcons.Draw(g, icoT[i], ico[i].X, ico[i].Y, 44);
-    }
-
-    void DrawScanlines(Graphics g)
-    {
-        using (var p = new Pen(Color.FromArgb(55, 0, 0, 0))) for (int y = 0; y < Height; y += 3) g.DrawLine(p, 0, y, Width, y);
-        int by = (frame * 12) % (Height + 120) - 60;
-        using (var b = new SolidBrush(Color.FromArgb(45, 255, 255, 255))) g.FillRectangle(b, 0, by, Width, 60);
+        int streaks = (int)(1 + 7 * t);
+        for (int i = 0; i < streaks; i++)
+        { int y = rnd.Next(H), h = rnd.Next(2, 7); using (var b = new SolidBrush(Hue(rnd.Next(360), 150))) g.FillRectangle(b, rnd.Next(0, W / 3), y, rnd.Next(W / 2, W), h); }
     }
 
     void DrawRipples(Graphics g)
-    {
-        foreach (var r in ripples)
-        {
-            int age = frame - r[2]; float rad = age * 14;
-            using (var p = new Pen(Hue(age * 12, Math.Max(0, 200 - age * 3)), 3)) g.DrawEllipse(p, r[0] - rad, r[1] - rad, rad * 2, rad * 2);
-        }
-    }
+    { foreach (var r in ripples) { int age = frame - r[2]; float rad = age * 14; using (var p = new Pen(Hue(age * 12, Math.Max(0, 160 - age * 3)), 3)) g.DrawEllipse(p, r[0] - rad, r[1] - rad, rad * 2, rad * 2); } }
 
     void DrawSpiral(Graphics g)
     {
-        float cx = Width / 2f, cy = Height / 2f; var pts = new List<PointF>();
-        for (double a = 0; a < 40; a += 0.22)
-        { double rr = a * 8; pts.Add(new PointF(cx + (float)(Math.Cos(a + frame * 0.08) * rr), cy + (float)(Math.Sin(a + frame * 0.08) * rr))); }
-        using (var p = new Pen(Hue(frame * 8, 150), 2)) if (pts.Count > 1) g.DrawLines(p, pts.ToArray());
+        float cx = W / 2f, cy = H / 2f; var pts = new List<PointF>();
+        for (double a = 0; a < 40; a += 0.22) { double rr = a * 8; pts.Add(new PointF(cx + (float)(Math.Cos(a + frame * 0.08) * rr), cy + (float)(Math.Sin(a + frame * 0.08) * rr))); }
+        using (var p = new Pen(Hue(frame * 8, 130), 2)) if (pts.Count > 1) g.DrawLines(p, pts.ToArray());
     }
 
     void DrawWheel(Graphics g)
-    {
-        float cx = Width / 2f, cy = Height / 2f, rad = Math.Max(Width, Height);
-        for (int i = 0; i < 24; i++)
-            using (var b = new SolidBrush(Hue(i * 15 + frame * 6, 30))) g.FillPie(b, cx - rad, cy - rad, rad * 2, rad * 2, i * 15 + frame * 3, 15);
-    }
+    { float cx = W / 2f, cy = H / 2f, rad = Math.Max(W, H); for (int i = 0; i < 24; i++) using (var b = new SolidBrush(Hue(i * 15 + frame * 6, 22))) g.FillPie(b, cx - rad, cy - rad, rad * 2, rad * 2, i * 15 + frame * 3, 15); }
 
     void DrawMatrix(Graphics g)
     {
@@ -389,99 +376,48 @@ class PrankForm : Form
         for (int i = 0; i < cols; i++)
         {
             int x = i * 16;
-            for (int k = 0; k < 10; k++)
-            {
-                int yy = my[i] - k * 16; if (yy < 0) continue;
-                int alpha = k == 0 ? 255 : Math.Max(0, 200 - k * 22);
-                using (var b = new SolidBrush(Color.FromArgb(alpha, k == 0 ? 200 : 0, 255, k == 0 ? 180 : 70)))
-                    g.DrawString(GLYPHS[rnd.Next(GLYPHS.Length)].ToString(), f, b, x, yy);
-            }
-            my[i] += mspd[i]; if (my[i] > Height + 160) my[i] = rnd.Next(-200, 0);
+            for (int k = 0; k < 9; k++)
+            { int yy = my[i] - k * 16; if (yy < 0) continue; int al = k == 0 ? 230 : Math.Max(0, 170 - k * 22); using (var b = new SolidBrush(Color.FromArgb(al, k == 0 ? 200 : 0, 255, k == 0 ? 180 : 70))) g.DrawString(GLYPHS[rnd.Next(GLYPHS.Length)].ToString(), f, b, x, yy); }
+            my[i] += mspd[i]; if (my[i] > H + 160) my[i] = rnd.Next(-200, 0);
         }
     }
 
-    void DrawGlitchBars(Graphics g)
-    {
-        var cm = new ColorMatrix(new float[][] {
-            new float[]{-1,0,0,0,0}, new float[]{0,-1,0,0,0}, new float[]{0,0,-1,0,0},
-            new float[]{0,0,0,1,0},  new float[]{1,1,1,0,1} });
-        using (var ia = new ImageAttributes())
-        {
-            ia.SetColorMatrix(cm);
-            for (int i = 0; i < 12; i++)
-            {
-                int y = rnd.Next(Height), h = rnd.Next(6, 40), off = rnd.Next(-50, 50);
-                int sy = Math.Max(0, Math.Min(Height - h, y));
-                g.DrawImage(work, new Rectangle(off, y, Width, h), 0, sy, Width, h, GraphicsUnit.Pixel, ia);
-            }
-        }
-    }
-
-    void DrawCursors(Graphics g)
-    {
-        var arrow = new PointF[] { new PointF(0,0), new PointF(0,17), new PointF(4,13), new PointF(7,19), new PointF(10,18), new PointF(6,12), new PointF(12,12) };
-        for (int i = 0; i < cur.Length; i++)
-        {
-            cur[i].X += curV[i].X; cur[i].Y += curV[i].Y;
-            if (cur[i].X < 0 || cur[i].X > Width) curV[i].X = -curV[i].X;
-            if (cur[i].Y < 0 || cur[i].Y > Height) curV[i].Y = -curV[i].Y;
-            var pts = new PointF[arrow.Length];
-            for (int k = 0; k < arrow.Length; k++) pts[k] = new PointF(cur[i].X + arrow[k].X, cur[i].Y + arrow[k].Y);
-            g.FillPolygon(Brushes.White, pts); using (var p = new Pen(Color.Black)) g.DrawPolygon(p, pts);
-        }
-    }
+    void DrawScanlines(Graphics g)
+    { using (var p = new Pen(Color.FromArgb(40, 0, 0, 0))) for (int y = 0; y < H; y += 3) g.DrawLine(p, 0, y, W, y); int by = (frame * 12) % (H + 120) - 60; using (var b = new SolidBrush(Color.FromArgb(35, 255, 255, 255))) g.FillRectangle(b, 0, by, W, 60); }
 
     void DrawBanner(Graphics g)
+    { using (var f = new Font("Impact", 90, FontStyle.Bold)) { string s = banners[bannerIdx]; using (var b2 = new SolidBrush(Color.FromArgb(120, 0, 0, 0))) g.DrawString(s, f, b2, bannerX + 5, H / 2 - 64); using (var b = new SolidBrush(Hue(frame * 10, 220))) g.DrawString(s, f, b, bannerX, H / 2 - 70); } }
+
+    void DrawSwarm(Graphics g)
     {
-        using (var f = new Font("Impact", 90, FontStyle.Bold))
-        {
-            string s = banners[bannerIdx];
-            using (var b2 = new SolidBrush(Color.FromArgb(120, 0, 0, 0))) g.DrawString(s, f, b2, bannerX + 5, Height / 2 - 64);
-            using (var b = new SolidBrush(Hue(frame * 10, 220))) g.DrawString(s, f, b, bannerX, Height / 2 - 70);
-        }
+        float breath = 1f + 0.25f * (float)Math.Sin(frame * 0.12);
+        using (var halo = new SolidBrush(Color.FromArgb(70, 0, 0, 0))) g.FillEllipse(halo, (float)swCX - 110, (float)swCY - 110, 220, 220);
+        for (int i = 0; i < swOff.Length; i++) { float jx = (float)(6 * Math.Sin(frame * 0.2 + i)), jy = (float)(6 * Math.Cos(frame * 0.18 + i)); DrawErrorX(g, (float)swCX + swOff[i].X * breath + jx, (float)swCY + swOff[i].Y * breath + jy, 24); }
     }
 
     void DrawBsod(Graphics g)
     {
-        g.Clear(Color.FromArgb(0, 120, 215));
-        int lx = Width / 2 - 440;
+        g.Clear(Color.FromArgb(255, 0, 120, 215));
+        int lx = W / 2 - 440;
         using (var fFace = new Font("Segoe UI", 100)) g.DrawString(":(", fFace, Brushes.White, lx, 90);
         using (var fMsg = new Font("Segoe UI Semilight", 20))
-        {
-            g.DrawString("O seu PC encontrou um problema e precisa ser", fMsg, Brushes.White, lx + 6, 270);
-            g.DrawString("reiniciado. Estamos apenas coletando algumas", fMsg, Brushes.White, lx + 6, 302);
-            g.DrawString("informacoes de erro e depois reiniciaremos por voce.", fMsg, Brushes.White, lx + 6, 334);
-        }
+        { g.DrawString("O seu PC encontrou um problema e precisa ser", fMsg, Brushes.White, lx + 6, 270); g.DrawString("reiniciado. Estamos apenas coletando algumas", fMsg, Brushes.White, lx + 6, 302); g.DrawString("informacoes de erro e depois reiniciaremos por voce.", fMsg, Brushes.White, lx + 6, 334); }
         using (var fPct = new Font("Segoe UI", 30, FontStyle.Bold)) g.DrawString(bsodPct + "% concluido", fPct, Brushes.White, lx + 6, 400);
-        using (var fSm = new Font("Segoe UI", 13))
-        {
-            g.DrawString("Para mais informacoes sobre este problema, procure por:", fSm, Brushes.White, lx + 6, 470);
-            g.DrawString("Codigo de parada: ZALEK548_KERNEL_FAULT", fSm, Brushes.White, lx + 6, 494);
-        }
-        int qx = Width / 2 + 230, qy = 300;
-        g.FillRectangle(Brushes.White, qx - 6, qy - 6, 12 * 10 + 12, 12 * 10 + 12);
-        for (int yy = 0; yy < 12; yy++) for (int xx = 0; xx < 12; xx++)
-            if (rnd.Next(2) == 0) g.FillRectangle(Brushes.Black, qx + xx * 10, qy + yy * 10, 9, 9);
+        using (var fSm = new Font("Segoe UI", 13)) { g.DrawString("Para mais informacoes sobre este problema, procure por:", fSm, Brushes.White, lx + 6, 470); g.DrawString("Codigo de parada: ZALEK548_KERNEL_FAULT", fSm, Brushes.White, lx + 6, 494); }
+        int qx = W / 2 + 230, qy = 300; g.FillRectangle(Brushes.White, qx - 6, qy - 6, 132, 132);
+        for (int yy = 0; yy < 12; yy++) for (int xx = 0; xx < 12; xx++) if (rnd.Next(2) == 0) g.FillRectangle(Brushes.Black, qx + xx * 10, qy + yy * 10, 9, 9);
     }
 
     void DrawXCube(Graphics g)
     {
         var v4 = new double[16][]; int idx = 0;
-        for (int a = -1; a <= 1; a += 2) for (int b = -1; b <= 1; b += 2)
-        for (int c = -1; c <= 1; c += 2) for (int d = -1; d <= 1; d += 2) v4[idx++] = new double[] { a, b, c, d };
-        var p2 = new PointF[16]; float scale = Math.Min(Width, Height) * 0.12f;
+        for (int a = -1; a <= 1; a += 2) for (int b = -1; b <= 1; b += 2) for (int c = -1; c <= 1; c += 2) for (int d = -1; d <= 1; d += 2) v4[idx++] = new double[] { a, b, c, d };
+        var p2 = new PointF[16]; float scale = Math.Min(W, H) * 0.12f;
         for (int i = 0; i < 16; i++)
-        {
-            double[] p = (double[])v4[i].Clone(); RotXW(p, angleXW); RotYZ(p, angleYZ); RotXY(p, angleXY);
-            double w4 = 2.2 + p[3], zz = 2.5 + p[2] / w4;
-            p2[i] = new PointF((float)(cubeCX + p[0] / w4 / zz * scale * 4), (float)(cubeCY + p[1] / w4 / zz * scale * 4));
-        }
-        using (var halo = new SolidBrush(Color.FromArgb(120, 0, 0, 0)))
-            g.FillEllipse(halo, (float)cubeCX - 150, (float)cubeCY - 150, 300, 300);
+        { double[] p = (double[])v4[i].Clone(); RotXW(p, angleXW); RotYZ(p, angleYZ); RotXY(p, angleXY); double w4 = 2.2 + p[3], zz = 2.5 + p[2] / w4; p2[i] = new PointF((float)(cubeCX + p[0] / w4 / zz * scale * 4), (float)(cubeCY + p[1] / w4 / zz * scale * 4)); }
+        using (var halo = new SolidBrush(Color.FromArgb(110, 0, 0, 0))) g.FillEllipse(halo, (float)cubeCX - 150, (float)cubeCY - 150, 300, 300);
         int edge = 0;
-        for (int i = 0; i < 16; i++) for (int j = i + 1; j < 16; j++)
-            if (Diff(v4[i], v4[j]) == 1)
-            { using (var pen = new Pen(Hue(frame * 6 + edge * 18, 235), 3)) g.DrawLine(pen, p2[i], p2[j]); edge++; }
+        for (int i = 0; i < 16; i++) for (int j = i + 1; j < 16; j++) if (Diff(v4[i], v4[j]) == 1) { using (var pen = new Pen(Hue(frame * 6 + edge * 18, 235), 3)) g.DrawLine(pen, p2[i], p2[j]); edge++; }
         for (int i = 0; i < 16; i++) DrawErrorX(g, p2[i].X, p2[i].Y, 32);
     }
 
@@ -489,75 +425,33 @@ class PrankForm : Form
     {
         using (var glow = new SolidBrush(Color.FromArgb(90, 255, 255, 255))) g.FillEllipse(glow, x - s / 2 - 4, y - s / 2 - 4, s + 8, s + 8);
         using (var b = new SolidBrush(Color.FromArgb(232, 17, 35))) g.FillEllipse(b, x - s / 2, y - s / 2, s, s);
-        using (var p = new Pen(Color.White, Math.Max(2, s / 7f)))
-        { float o = s * 0.26f; g.DrawLine(p, x - o, y - o, x + o, y + o); g.DrawLine(p, x - o, y + o, x + o, y - o); }
-    }
-
-    // ---- Icones classicos do Windows, DESENHADOS em GDI (sem usar assets de marca) ----
-    // 0 Computer, 1 Folder, 2 Recycle, 3 Warning, 4 Critical, 5 Information, 6 Help, 7 Security
-    public static void DrawClassicIcon(Graphics g, int type, float x, float y, float s)
-    {
-        switch (type)
-        {
-            case 0: // Meu Computador (monitor)
-                using (var b = new SolidBrush(Color.FromArgb(205, 210, 216))) g.FillRectangle(b, x + s * 0.06f, y + s * 0.05f, s * 0.88f, s * 0.62f);
-                using (var b = new SolidBrush(Color.FromArgb(70, 120, 205))) g.FillRectangle(b, x + s * 0.14f, y + s * 0.12f, s * 0.72f, s * 0.44f);
-                using (var b = new SolidBrush(Color.FromArgb(160, 165, 172))) g.FillRectangle(b, x + s * 0.4f, y + s * 0.67f, s * 0.2f, s * 0.12f);
-                using (var b = new SolidBrush(Color.FromArgb(140, 145, 152))) g.FillRectangle(b, x + s * 0.22f, y + s * 0.78f, s * 0.56f, s * 0.12f);
-                break;
-            case 1: // Pasta
-                using (var b = new SolidBrush(Color.FromArgb(214, 170, 70)))
-                { g.FillRectangle(b, x + s * 0.06f, y + s * 0.22f, s * 0.42f, s * 0.14f); g.FillRectangle(b, x + s * 0.06f, y + s * 0.3f, s * 0.88f, s * 0.5f); }
-                using (var b = new SolidBrush(Color.FromArgb(255, 218, 120))) g.FillRectangle(b, x + s * 0.1f, y + s * 0.36f, s * 0.8f, s * 0.4f);
-                break;
-            case 2: // Lixeira (cesto)
-                using (var b = new SolidBrush(Color.FromArgb(120, 170, 220)))
-                    g.FillPolygon(b, new[] { new PointF(x + s * 0.24f, y + s * 0.26f), new PointF(x + s * 0.76f, y + s * 0.26f), new PointF(x + s * 0.68f, y + s * 0.88f), new PointF(x + s * 0.32f, y + s * 0.88f) });
-                using (var b = new SolidBrush(Color.FromArgb(90, 140, 195))) g.FillRectangle(b, x + s * 0.18f, y + s * 0.18f, s * 0.64f, s * 0.1f);
-                using (var p = new Pen(Color.FromArgb(230, 240, 255), 2))
-                { g.DrawLine(p, x + s * 0.4f, y + s * 0.34f, x + s * 0.44f, y + s * 0.8f); g.DrawLine(p, x + s * 0.5f, y + s * 0.34f, x + s * 0.5f, y + s * 0.8f); g.DrawLine(p, x + s * 0.6f, y + s * 0.34f, x + s * 0.56f, y + s * 0.8f); }
-                break;
-            case 3: // Aviso (triangulo ambar)
-                using (var b = new SolidBrush(Color.FromArgb(245, 190, 25)))
-                    g.FillPolygon(b, new[] { new PointF(x + s / 2, y + s * 0.06f), new PointF(x + s * 0.94f, y + s * 0.9f), new PointF(x + s * 0.06f, y + s * 0.9f) });
-                using (var p = new Pen(Color.FromArgb(185, 140, 0), 2))
-                    g.DrawPolygon(p, new[] { new PointF(x + s / 2, y + s * 0.06f), new PointF(x + s * 0.94f, y + s * 0.9f), new PointF(x + s * 0.06f, y + s * 0.9f) });
-                using (var f = new Font("Segoe UI", s * 0.42f, FontStyle.Bold)) g.DrawString("!", f, Brushes.Black, x + s * 0.4f, y + s * 0.34f);
-                break;
-            case 4: // Critico (circulo vermelho X)
-                GlossCircle(g, x + s * 0.08f, y + s * 0.08f, s * 0.84f, Color.FromArgb(214, 40, 40));
-                using (var p = new Pen(Color.White, Math.Max(2, s / 8f)))
-                { float o = s * 0.2f, cx = x + s / 2, cy = y + s / 2; g.DrawLine(p, cx - o, cy - o, cx + o, cy + o); g.DrawLine(p, cx - o, cy + o, cx + o, cy - o); }
-                break;
-            case 5: // Informacao (circulo azul i)
-                GlossCircle(g, x + s * 0.08f, y + s * 0.08f, s * 0.84f, Color.FromArgb(40, 120, 210));
-                using (var f = new Font("Georgia", s * 0.44f, FontStyle.Bold | FontStyle.Italic)) g.DrawString("i", f, Brushes.White, x + s * 0.4f, y + s * 0.26f);
-                break;
-            case 6: // Ajuda (circulo azul ?)
-                GlossCircle(g, x + s * 0.08f, y + s * 0.08f, s * 0.84f, Color.FromArgb(40, 120, 210));
-                using (var f = new Font("Segoe UI", s * 0.4f, FontStyle.Bold)) g.DrawString("?", f, Brushes.White, x + s * 0.3f, y + s * 0.26f);
-                break;
-            default: // 7 Seguranca (cadeado)
-                using (var p = new Pen(Color.FromArgb(200, 170, 40), Math.Max(3, s / 10f))) g.DrawArc(p, x + s * 0.28f, y + s * 0.16f, s * 0.44f, s * 0.44f, 180, 180);
-                using (var b = new SolidBrush(Color.FromArgb(240, 205, 70))) g.FillRectangle(b, x + s * 0.22f, y + s * 0.42f, s * 0.56f, s * 0.44f);
-                using (var b = new SolidBrush(Color.FromArgb(120, 90, 10))) g.FillEllipse(b, x + s * 0.44f, y + s * 0.56f, s * 0.12f, s * 0.12f);
-                break;
-        }
-    }
-
-    static void GlossCircle(Graphics g, float x, float y, float s, Color c)
-    {
-        using (var b = new SolidBrush(c)) g.FillEllipse(b, x, y, s, s);
-        using (var hl = new SolidBrush(Color.FromArgb(120, 255, 255, 255))) g.FillEllipse(hl, x + s * 0.16f, y + s * 0.08f, s * 0.68f, s * 0.42f);
+        using (var p = new Pen(Color.White, Math.Max(2, s / 7f))) { float o = s * 0.26f; g.DrawLine(p, x - o, y - o, x + o, y + o); g.DrawLine(p, x - o, y + o, x + o, y - o); }
     }
 
     static int Diff(double[] a, double[] b) { int n = 0; for (int i = 0; i < 4; i++) if (a[i] != b[i]) n++; return n; }
     static void RotXW(double[] p, double t) { double c = Math.Cos(t), s = Math.Sin(t); double x = p[0], w = p[3]; p[0] = x*c - w*s; p[3] = x*s + w*c; }
     static void RotYZ(double[] p, double t) { double c = Math.Cos(t), s = Math.Sin(t); double y = p[1], z = p[2]; p[1] = y*c - z*s; p[2] = y*s + z*c; }
     static void RotXY(double[] p, double t) { double c = Math.Cos(t), s = Math.Sin(t); double x = p[0], y = p[1]; p[0] = x*c - y*s; p[1] = x*s + y*c; }
+
+    // ---- empurra o frame ARGB pra janela (overlay por-pixel) ----
+    void Push()
+    {
+        if (!IsHandleCreated) return;
+        IntPtr screenDc = GetDC(IntPtr.Zero), memDc = CreateCompatibleDC(screenDc), hBmp = IntPtr.Zero, old = IntPtr.Zero;
+        try
+        {
+            hBmp = frameBmp.GetHbitmap(Color.FromArgb(0));
+            old = SelectObject(memDc, hBmp);
+            var size = new SIZE(W, H); var src = new POINT(0, 0); var dst = new POINT(Left, Top);
+            var bf = new BLENDFUNCTION { Op = 0, Flags = 0, Alpha = 255, AlphaFormat = 1 }; // AC_SRC_ALPHA
+            UpdateLayeredWindow(Handle, screenDc, ref dst, ref size, memDc, ref src, 0, ref bf, 2); // ULW_ALPHA
+        }
+        catch { }
+        finally { if (hBmp != IntPtr.Zero) { SelectObject(memDc, old); DeleteObject(hBmp); } DeleteDC(memDc); ReleaseDC(IntPtr.Zero, screenDc); }
+    }
 }
 
-// Dialogo estilo Windows 10/11 em MOVIMENTO, com logo do Windows e icone classico (GDI). So desenho.
+// Dialogo estilo Windows 10/11 em MOVIMENTO, com logo/icone (GDI). So desenho.
 class FakeError
 {
     PointF pos, vel; string title, body; int icon; // 0 critico, 1 aviso, 2 info
@@ -583,11 +477,7 @@ class FakeError
     static void DrawWinLogo(Graphics g, float x, float y, float s)
     {
         float gap = s * 0.14f, c = (s - gap) / 2;
-        using (var b = new SolidBrush(cBlue))
-        {
-            g.FillRectangle(b, x, y, c, c); g.FillRectangle(b, x + c + gap, y, c, c);
-            g.FillRectangle(b, x, y + c + gap, c, c); g.FillRectangle(b, x + c + gap, y + c + gap, c, c);
-        }
+        using (var b = new SolidBrush(cBlue)) { g.FillRectangle(b, x, y, c, c); g.FillRectangle(b, x + c + gap, y, c, c); g.FillRectangle(b, x, y + c + gap, c, c); g.FillRectangle(b, x + c + gap, y + c + gap, c, c); }
     }
 
     public void Draw(Graphics g)
@@ -596,10 +486,8 @@ class FakeError
         for (int i = 6; i >= 1; i--) using (var sh = new SolidBrush(Color.FromArgb(10, 0, 0, 0))) g.FillRectangle(sh, x - i, y - i + 3, W + i * 2, H + i * 2);
         using (var b = new SolidBrush(Color.White)) g.FillRectangle(b, x, y, W, H);
         using (var p = new Pen(cBorder)) g.DrawRectangle(p, x, y, W - 1, H - 1);
-        if (title.IndexOf("Insom", StringComparison.OrdinalIgnoreCase) >= 0)
-            WinIcons.Draw(g, WinIcons.Cross, x + 8, y + 5, 18);
-        else
-            DrawWinLogo(g, x + 10, y + 8, 15);
+        if (title.IndexOf("Insom", StringComparison.OrdinalIgnoreCase) >= 0) WinIcons.Draw(g, WinIcons.Cross, x + 8, y + 5, 18);
+        else DrawWinLogo(g, x + 10, y + 8, 15);
         g.DrawString(title, fTitle, new SolidBrush(cText), x + 34, y + 8);
         using (var p = new Pen(Color.FromArgb(90, 90, 90), 1.3f)) { float bx = x + W - 26, by = y + 12; g.DrawLine(p, bx, by, bx + 11, by + 11); g.DrawLine(p, bx, by + 11, bx + 11, by); }
         int itype = icon == 0 ? WinIcons.Critical : icon == 1 ? WinIcons.Warning : WinIcons.Info;

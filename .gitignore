@@ -3,7 +3,12 @@
 *.pdb
 *.obj
 
-# Imagens de checagem geradas
+# Imagens/arquivos de checagem gerados
 exe_icon_check.png
+
+# GitHub CLI portatil e temporarios (nao fazem parte do projeto)
+gh/
+*.zip
+install_gh.ps1
 
 # Mantemos no repo: *.cs, insomniac.ico, icons_preview.png, README.md, build.ps1
