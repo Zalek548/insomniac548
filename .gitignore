@@ -5,6 +5,7 @@
 
 # Imagens/arquivos de checagem gerados
 exe_icon_check.png
+bench.txt
 
 # GitHub CLI portatil e temporarios (nao fazem parte do projeto)
 gh/
