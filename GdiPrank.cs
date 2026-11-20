@@ -50,7 +50,7 @@ class PrankForm : Form
     double intensity = 0;     // 0 (fraco) -> 1 (caos)
 
     double angleXW, angleYZ, angleXY;
-    double cubeCX, cubeCY, cubeVX = 15.0, cubeVY = 11.0;
+    double cubeCX, cubeCY, cubeVX = 18.0, cubeVY = 13.0;
     const int CubeHalf = 150;
     double swCX, swCY, swVX = 5.5, swVY = -4.5; PointF[] swOff;
     bool warpOn = false; int warpFrame = 0;
@@ -199,7 +199,9 @@ class PrankForm : Form
         double elapsed = (DateTime.Now - start).TotalSeconds;
         if (elapsed >= DurationSeconds) { running = false; timer.Stop(); Close(); return; }
         frame++;
-        double t = elapsed / DurationSeconds; if (t > 1) t = 1; intensity = t;
+        double lin = elapsed / DurationSeconds; if (lin > 1) lin = 1;
+        double t = Math.Pow(lin, 0.55); // sobe bem mais rapido (ritmo acelerado)
+        intensity = t;
 
         // mouse treme (fraco cedo, forte tarde) - sem travar: so um empurraozinho
         if (frame % 2 == 0)
@@ -208,44 +210,45 @@ class PrankForm : Form
         }
 
         // derretimento desliza mais pra baixo
-        meltGrow += 0.12 + 0.9 * t; double meltCap = H * 0.55; if (meltGrow > meltCap) meltGrow = meltCap;
+        meltGrow += 0.25 + 1.6 * t; double meltCap = H * 0.6; if (meltGrow > meltCap) meltGrow = meltCap;
 
-        double rspeed = 0.9 + 1.7 * t;
+        double rspeed = 1.1 + 2.2 * t;
         angleXW += 0.06 * rspeed; angleYZ += 0.045 * rspeed; angleXY += 0.033 * rspeed;
         if (frame % 180 == 0) Rescene();
 
-        double cspd = 0.8 + 1.7 * t;
+        double cspd = 1.0 + 2.2 * t;
         cubeCX += cubeVX * cspd; cubeCY += cubeVY * cspd;
         if (cubeCX < CubeHalf) { cubeCX = CubeHalf; cubeVX = -cubeVX; }
         if (cubeCX > W - CubeHalf) { cubeCX = W - CubeHalf; cubeVX = -cubeVX; }
         if (cubeCY < CubeHalf) { cubeCY = CubeHalf; cubeVY = -cubeVY; }
         if (cubeCY > H - CubeHalf) { cubeCY = H - CubeHalf; cubeVY = -cubeVY; }
         // rastro do cubo: efeitos aleatorios (so quando o cubo ja apareceu)
-        if (t > 0.3) CubeTrail((int)cubeCX, (int)cubeCY, t);
+        if (t > 0.2) CubeTrail((int)cubeCX, (int)cubeCY, t);
 
-        if (t > 0.5)
+        if (t > 0.4)
         {
             swCX += swVX; swCY += swVY;
             if (swCX < 90) { swCX = 90; swVX = -swVX; } if (swCX > W - 90) { swCX = W - 90; swVX = -swVX; }
             if (swCY < 90) { swCY = 90; swVY = -swVY; } if (swCY > H - 90) { swCY = H - 90; swVY = -swVY; }
-            DamageCorrode((int)swCX, (int)swCY, 75, (int)(6 * t));
+            DamageCorrode((int)swCX, (int)swCY, 75, (int)(8 * t));
         }
 
-        int warpEvery = (int)(1100 - 820 * t); if (warpEvery < 200) warpEvery = 200;
+        int warpEvery = (int)(700 - 560 * t); if (warpEvery < 120) warpEvery = 120;
         if (!bsodOn && !warpOn && t > 0.08 && frame % warpEvery == 40) { warpOn = true; warpFrame = 0; }
         if (warpOn) { warpFrame++; if (warpFrame > 110) warpOn = false; }
 
-        if (!bsodOn && t > 0.6 && frame % 520 == 0) { bsodOn = true; bsodFrame = 0; bsodPct = 0; }
+        if (!bsodOn && t > 0.45 && frame % 470 == 0) { bsodOn = true; bsodFrame = 0; bsodPct = 0; }
         if (bsodOn) { bsodFrame++; if (bsodFrame % 5 == 0 && bsodPct < 100) bsodPct += rnd.Next(1, 5); if (bsodFrame > 95) bsodOn = false; }
         else
         {
             // destruicao acumulada cresce com t (bem fraca no inicio)
-            int cor = (int)(40 * t * t); if (cor > 0) DamageCorrodeRand(cor, t);
-            if (t > 0.1 && frame % 3 == 0) DamageMeltDrip(1 + (int)(6 * t));
-            if (t > 0.18 && frame % 16 == 0) ripples.Add(new int[] { rnd.Next(W), rnd.Next(H), frame });
+            int cor = (int)(65 * t * t); if (cor > 0) DamageCorrodeRand(cor, t);
+            int eat = (int)(55 * t * t); if (eat > 0) NoiseEat(eat);                 // tela virando ruido
+            if (t > 0.08 && frame % 2 == 0) DamageMeltDrip(1 + (int)(9 * t));
+            if (t > 0.15 && frame % 12 == 0) ripples.Add(new int[] { rnd.Next(W), rnd.Next(H), frame });
             while (ripples.Count > 0 && frame - ripples[0][2] > 50) ripples.RemoveAt(0);
-            int maxErr = 1 + (int)(16 * t);
-            int spawnEvery = (int)(90 - 70 * t); if (spawnEvery < 12) spawnEvery = 12;
+            int maxErr = 2 + (int)(22 * t);
+            int spawnEvery = (int)(68 - 56 * t); if (spawnEvery < 8) spawnEvery = 8;
             if (frame % spawnEvery == 0 && errors.Count < maxErr)
                 errors.Add(new FakeError(new PointF(rnd.Next(Math.Max(1, W - 400)), rnd.Next(Math.Max(1, H - 180))),
                     new PointF(rnd.Next(-3, 4) + 0.5f, rnd.Next(-3, 4) + 0.5f), titles[rnd.Next(titles.Length)], bodies[rnd.Next(bodies.Length)], rnd.Next(3)));
@@ -281,9 +284,15 @@ class PrankForm : Form
         for (int i = 0; i < n; i++)
         { int x = rnd.Next(W), y = rnd.Next(H); using (var b = new SolidBrush(Color.FromArgb(rnd.Next(40, 90), rnd.Next(30, 90), rnd.Next(60, 120), 30))) damageG.FillRectangle(b, x, y, rnd.Next(2, 7), rnd.Next(30, 140)); }
     }
+    // a tela vai sendo "comida" ate virar um campo de ruido (fase final do SalineWin)
+    void NoiseEat(int n)
+    {
+        for (int i = 0; i < n; i++)
+        { int x = rnd.Next(W), y = rnd.Next(H); using (var b = new SolidBrush(Color.FromArgb(rnd.Next(45, 120), rnd.Next(256), rnd.Next(256), rnd.Next(256)))) damageG.FillRectangle(b, x, y, rnd.Next(2, 9), rnd.Next(2, 9)); }
+    }
     void CubeTrail(int cx, int cy, double t)
     {
-        int n = 2 + (int)(6 * t);
+        int n = 3 + (int)(9 * t);
         for (int i = 0; i < n; i++)
         {
             int x = cx + rnd.Next(-70, 70), y = cy + rnd.Next(-70, 70), tp = rnd.Next(3);
@@ -311,8 +320,8 @@ class PrankForm : Form
         if (t > 0.4) for (int i = 0; i < ico.Length; i++) WinIcons.Draw(frameG, icoT[i], ico[i].X, ico[i].Y, 44);
         foreach (var er in errors) er.Draw(frameG);
         if (fxBanner && t > 0.35) DrawBanner(frameG);
-        if (t > 0.5) DrawSwarm(frameG);
-        if (t > 0.3) DrawXCube(frameG);                        // o cubo so aparece depois
+        if (t > 0.4) DrawSwarm(frameG);
+        if (t > 0.2) DrawXCube(frameG);                        // o cubo so aparece depois
     }
 
     double warpSin() { double r = Math.Min(1.0, warpFrame / 25.0) * Math.Min(1.0, (110 - warpFrame) / 25.0); return r; }
@@ -320,7 +329,7 @@ class PrankForm : Form
     // fantasma de derretimento: tiras do print inicial deslizando pra baixo, semi-transparentes
     void DrawMeltGhost(Graphics g, double t, double extraAmp)
     {
-        int a = (int)(35 + 70 * t); if (a > 150) a = 150;
+        int a = (int)(45 + 95 * t); if (a > 175) a = 175;
         var cm = new ColorMatrix(); cm.Matrix33 = a / 255f;
         using (var ia = new ImageAttributes())
         {
