@@ -780,7 +780,8 @@ class PrankForm : Form
     {
         float cx = W / 2f, sp = 36;                          // maior que antes
         float top = -H * 0.01f, bottom = H * 1.01f, len = bottom - top;
-        float armY = H * 0.42f, armHalf = Math.Min(len * 0.5f, W * 0.46f);
+        // proporcao de cruz latina: braco curto e alto, haste de baixo bem mais longa
+        float armY = H * 0.33f, armHalf = H * 0.25f;
         float bw = sp * 3;                                   // 3 X de largura
         var vRect = new RectangleF(cx - bw / 2 - 4, top - sp / 2, bw + 8, len + sp);
         var hRect = new RectangleF(cx - armHalf - sp / 2, armY - bw / 2 - 4, armHalf * 2 + sp, bw + 8);
@@ -835,7 +836,7 @@ class PrankForm : Form
         }
 
         // pentagrama de alertas amarelos no cruzamento (bem maior): gira devagar e os alertas "correm" pelas linhas
-        float R = H * 0.36f, rot = (float)(frame * 0.012 - Math.PI / 2);
+        float R = H * 0.28f, rot = (float)(frame * 0.012 - Math.PI / 2);
         var pts = new PointF[5];
         for (int i = 0; i < 5; i++) { double a = rot + i * 2 * Math.PI / 5; pts[i] = new PointF(cx + (float)Math.Cos(a) * R, armY + (float)Math.Sin(a) * R); }
         for (int i = 0; i < 5; i++)
