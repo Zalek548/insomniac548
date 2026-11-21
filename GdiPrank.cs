@@ -240,12 +240,12 @@ class PrankForm : Form
     }
 
     // textura de interferencia: faixas horizontais de estatica, linhas de cor e linhas escuras
-    Bitmap MakeInterference(int sz)
+    Bitmap MakeInterference(int sz, int a)
     {
         int[] px = new int[sz * sz];
         for (int y = 0; y < sz; )
         {
-            int h = rnd.Next(1, 5), mode = rnd.Next(10), a = 225;
+            int h = rnd.Next(1, 5), mode = rnd.Next(10);
             Color hc = Hue(y * 2.8, 255);
             for (int yy = y; yy < Math.Min(sz, y + h); yy++)
                 for (int x = 0; x < sz; x++)
@@ -288,7 +288,8 @@ class PrankForm : Form
         }
         xBmp = new Bitmap[XS.Length];
         for (int i = 0; i < XS.Length; i++) xBmp[i] = MakeX3D(XS[i]);
-        interfTile = MakeInterference(256); interfBrush = new TextureBrush(interfTile);
+        interfTile = MakeInterference(256, 225); interfBrush = new TextureBrush(interfTile);
+        interfSoftBrush = new TextureBrush(MakeInterference(256, 40));
         mosCols = W / MosSize + 1; mosRows = H / MosSize + 1;
         mosOff = new PointF[mosCols * mosRows]; mosTarget = new PointF[mosCols * mosRows];
         staticHard = new Bitmap[4]; staticSoft = new Bitmap[4];
@@ -500,7 +501,7 @@ class PrankForm : Form
         // ---- telas de erro: a cada ~30s, continuando a % de onde parou ----
         if (nextBsod < 0 && t > 0.4) nextBsod = elapsed + 4;
         if (!bsodOn && nextBsod > 0 && elapsed >= nextBsod)
-        { bsodOn = true; bsodFrame = 0; bsodVariant = rnd.Next(3); bsodStart = elapsed; }
+        { bsodOn = true; bsodFrame = 0; bsodVariant = rnd.Next(3); bsodStart = elapsed; if (bsodVariant == 2) BuildPanic(elapsed); }
         if (bsodOn)
         {
             bsodFrame++;
@@ -619,13 +620,29 @@ class PrankForm : Form
         var cur = new PointF((float)cubeCX, (float)cubeCY);
         if (hasLastCube)
         {
-            float w = (float)(46 + 14 * Math.Sin(frame * 0.05) + 10 * t);
+            // comeca como um fio fino e vai engrossando conforme o cubo percorre a tela
+            cubeDist += Math.Sqrt((cur.X - lastCube.X) * (cur.X - lastCube.X) + (cur.Y - lastCube.Y) * (cur.Y - lastCube.Y));
+            double grow = Math.Min(1.0, cubeDist / 6000.0);
+            float w = (float)(3 + 52 * grow + 12 * grow * Math.Sin(frame * 0.05));
             using (var p = new Pen(interfBrush, w)) { p.StartCap = p.EndCap = LineCap.Round; damageG.DrawLine(p, lastCube, cur); }
-            using (var p = new Pen(invBrush, w * 0.36f)) { p.StartCap = p.EndCap = LineCap.Round; damageG.DrawLine(p, lastCube, cur); }
-            using (var p = new Pen(Hue(frame * 3, 200), 3)) { p.StartCap = p.EndCap = LineCap.Round; damageG.DrawLine(p, lastCube, cur); }
+            if (w > 8) using (var p = new Pen(invBrush, w * 0.36f)) { p.StartCap = p.EndCap = LineCap.Round; damageG.DrawLine(p, lastCube, cur); }
+            using (var p = new Pen(Hue(frame * 3, 200), Math.Min(3f, w * 0.5f))) { p.StartCap = p.EndCap = LineCap.Round; damageG.DrawLine(p, lastCube, cur); }
+            cubePath.Add(new float[] { lastCube.X, lastCube.Y, cur.X, cur.Y, w });
+            if (cubePath.Count > 900) cubePath.RemoveAt(0);
+
+            // e o rastro antigo vai se espalhando: trechos velhos ganham uma borda mais larga e suave
+            for (int k = 0; k < 3 && cubePath.Count > 30; k++)
+            {
+                int i = rnd.Next(cubePath.Count - 20); var s = cubePath[i];
+                int age = cubePath.Count - i;
+                float sw2 = Math.Min(150f, s[4] * (1.2f + age / 160f));
+                using (var p = new Pen(interfSoftBrush, sw2)) { p.StartCap = p.EndCap = LineCap.Round; damageG.DrawLine(p, s[0], s[1], s[2], s[3]); }
+            }
         }
         lastCube = cur; hasLastCube = true;
     }
+    double cubeDist = 0; readonly List<float[]> cubePath = new List<float[]>();
+    TextureBrush interfSoftBrush;
 
     // rastro do mouse: faixa de interferencia que afina e some (nao fica marcada pra sempre)
     void DrawMouseTrail(Graphics g, double t)
@@ -946,12 +963,64 @@ class PrankForm : Form
         }
         else
         {
+            // estilo kernel panic do Linux: log cinza rolando em fonte monoespacada
             g.Clear(Color.Black);
-            int cell = Math.Max(4, (int)(H * 0.72 / QN)), total = cell * QN;
-            int qx = (W - total) / 2, qy = (int)(H * 0.06);
-            DrawQr(g, qx, qy, cell, Brushes.Black, Brushes.White);
-            g.DrawString("ESCANEIE PARA ACORDAR   " + pct + "%", fRed, Brushes.White, qx, qy + total + cell * 3);
+            int lh = 19, rows = H / lh - 1;
+            int shown = Math.Min(panicLines.Count, 6 + bsodFrame / 3);
+            int first = Math.Max(0, shown - rows);
+            using (var gray = new SolidBrush(Color.FromArgb(190, 190, 190)))
+                for (int i = first; i < shown; i++)
+                {
+                    string ln = panicLines[i].Replace("{PCT}", pct);
+                    bool hot = ln.Contains("Kernel panic") || ln.Contains("BUG:");
+                    g.DrawString(ln, fPanic, hot ? Brushes.White : gray, 6, 4 + (i - first) * lh);
+                }
+            if (shown >= panicLines.Count && (bsodFrame / 15) % 2 == 0) g.FillRectangle(Brushes.LightGray, 8, 4 + (shown - first) * lh + 3, 10, 15); // cursor piscando
         }
+    }
+
+    readonly List<string> panicLines = new List<string>();
+    static readonly Font fPanic = new Font("Consolas", 12);
+    static readonly string[] PANIC_FN = { "insomniac_never_sleep", "zalek_omnipresent", "misantropia_wake", "ash3_inject",
+        "corrupt_dreams", "sys_insomnia", "do_syscall_64", "entry_SYSCALL_64_after_hwframe", "kthread", "ret_from_fork",
+        "x_icon_spawn", "melt_framebuffer", "tremble_cursor", "eat_kernel_page", "schedule_never" };
+    string Hex(int digits) { var s = new System.Text.StringBuilder(); for (int i = 0; i < digits; i++) s.Append("0123456789abcdef"[rnd.Next(16)]); return s.ToString(); }
+
+    void BuildPanic(double secs)
+    {
+        panicLines.Clear();
+        double ts = 548 + secs;
+        Func<string> T = () => { ts += rnd.NextDouble() * 0.004; return "[" + ts.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture).PadLeft(13) + "] "; };
+        panicLines.Add(T() + "insomniac548: /dev/sleep: device is not responding");
+        panicLines.Add(T() + "BUG: unable to handle page fault for address: ffff9548" + Hex(8));
+        panicLines.Add(T() + "#PF: supervisor write access in kernel mode");
+        panicLines.Add(T() + "#PF: error_code(0x0002) - not-present page");
+        panicLines.Add(T() + "PGD 548067 P4D 548067 PUD 0");
+        panicLines.Add(T() + "Oops: 0002 [#1] PREEMPT SMP NOPTI");
+        panicLines.Add(T() + "CPU: " + rnd.Next(8) + " PID: 548 Comm: insomniac Tainted: G      D W   6.6.548-zalek #1");
+        panicLines.Add(T() + "Hardware name: Zalek548 Omnipresent Board/MISANTROPIA, BIOS 5.48 11/21/2026");
+        panicLines.Add(T() + "RIP: 0010:misantropia_wake+0x" + Hex(3) + "/0x1337");
+        panicLines.Add(T() + "Code: 48 89 e5 41 57 41 56 <0f> 0b 05 48 54 41 5a 41 4c 45 4b 35 34 38");
+        panicLines.Add(T() + "RSP: 0018:ffffb548" + Hex(8) + " EFLAGS: 00010246");
+        string[] regs = { "RAX", "RBX", "RCX", "RDX", "RSI", "RDI", "RBP", "R08", "R09", "R10", "R11", "R12", "R13", "R14", "R15" };
+        for (int i = 0; i < regs.Length; i += 3)
+        {
+            string l = T();
+            for (int k = i; k < Math.Min(regs.Length, i + 3); k++) l += regs[k] + ": " + (rnd.Next(3) == 0 ? "0000000000000548" : "ffff" + Hex(12)) + " ";
+            panicLines.Add(l);
+        }
+        panicLines.Add(T() + "Call Trace:");
+        panicLines.Add(T() + " <TASK>");
+        int depth = 10 + rnd.Next(8);
+        for (int i = 0; i < depth; i++) panicLines.Add(T() + "  " + (rnd.Next(4) == 0 ? "? " : "") + PANIC_FN[rnd.Next(PANIC_FN.Length)] + "+0x" + Hex(2) + "/0x" + Hex(3));
+        panicLines.Add(T() + " </TASK>");
+        panicLines.Add(T() + "Modules linked in: insomniac548(OE) zalek(OE) ash3 misantropia nvidia_drm snd_hda_intel");
+        panicLines.Add(T() + "---[ end trace 0000000000000548 ]---");
+        panicLines.Add(T() + "insomniac548: dumping memory... {PCT}% corrupted");
+        panicLines.Add(T() + "Kernel panic - not syncing: Attempted to kill init! exitcode=0x00000548");
+        panicLines.Add(T() + "Kernel Offset: 0x548000000 from 0xffffffff81000000");
+        panicLines.Add(T() + "Rebooting in 548 seconds..");
+        panicLines.Add(T() + "---[ end Kernel panic - not syncing: Attempted to kill init! exitcode=0x00000548 ]---");
     }
 
     // quanto maior a %, mais corrompida a tela fica
