@@ -62,7 +62,7 @@ class PrankForm : Form
     readonly DateTime start = DateTime.Now;
     const int DurationSeconds = 600;
     readonly bool bench; double benchOffset = 0; double benchMs = 0; int benchFrames = 0;
-    readonly Stopwatch sw = new Stopwatch();
+    readonly Stopwatch sw = new Stopwatch(); const int BenchSecs = 25;
 
     // frame: DIB fixo embrulhado num Bitmap GDI+ PArgb
     IntPtr memDc, hDib, oldObj, dibBits;
@@ -103,7 +103,9 @@ class PrankForm : Form
     volatile int act = 0; volatile bool intro = true;
     int transFrames = 0;                  // estouro de interferencia na troca de minuto
     double finalProg = 0;                 // progresso do ultimo minuto (tela tomada por X)
-    Bitmap interfTile; TextureBrush interfBrush;   // textura de interferencia (rastros lisos)
+    TextureBrush interfBrush; TextureBrush[] interfBrushes; int[][] interfPx;   // interferencia animada
+    Bitmap maskBmp; Graphics maskG; int[] rowShift;                            // rastro antigo do cubo (mascara)
+    int maskMinY = int.MaxValue, maskMaxY = -1;
     readonly List<Point> mouseTrail = new List<Point>();
     PointF lastCube; bool hasLastCube = false;
     PointF[] mosOff; PointF[] mosTarget; int mosCols, mosRows; const int MosSize = 96;
@@ -240,9 +242,9 @@ class PrankForm : Form
     }
 
     // textura de interferencia: faixas horizontais de estatica, linhas de cor e linhas escuras
-    Bitmap MakeInterference(int sz, int a)
+    Bitmap MakeInterference(int sz, int a, out int[] px)
     {
-        int[] px = new int[sz * sz];
+        px = new int[sz * sz];
         for (int y = 0; y < sz; )
         {
             int h = rnd.Next(1, 5), mode = rnd.Next(10);
@@ -288,7 +290,11 @@ class PrankForm : Form
         }
         xBmp = new Bitmap[XS.Length];
         for (int i = 0; i < XS.Length; i++) xBmp[i] = MakeX3D(XS[i]);
-        interfTile = MakeInterference(256, 225); interfBrush = new TextureBrush(interfTile);
+        // 4 quadros de interferencia: alternam a cada frame + rolam/rasgam = estatica viva
+        interfBrushes = new TextureBrush[4]; interfPx = new int[4][];
+        for (int i = 0; i < 4; i++) interfBrushes[i] = new TextureBrush(MakeInterference(256, 225, out interfPx[i]));
+        interfBrush = interfBrushes[0];
+        maskBmp = NewP(W, H); maskG = Graphics.FromImage(maskBmp); Fast(maskG); rowShift = new int[H];
         mosCols = W / MosSize + 1; mosRows = H / MosSize + 1;
         mosOff = new PointF[mosCols * mosRows]; mosTarget = new PointF[mosCols * mosRows];
         staticHard = new Bitmap[4]; staticSoft = new Bitmap[4];
@@ -437,7 +443,7 @@ class PrankForm : Form
         if (!running) return;
         if ((Native.GetAsyncKeyState(0x1B) & 0x8000) != 0) { StopAll(); Close(); return; }
         double elapsed = (DateTime.Now - start).TotalSeconds;
-        if (bench && elapsed > 12) { WriteBench(); StopAll(); Close(); return; }
+        if (bench && elapsed > BenchSecs) { WriteBench(); StopAll(); Close(); return; }
         elapsed += benchOffset; elapsedNow = elapsed;
         if (elapsed >= DurationSeconds) { StopAll(); Close(); return; }
         frame++;
@@ -461,7 +467,7 @@ class PrankForm : Form
         intro = !bench && elapsed < 10;
         if (intro)
         {
-            frameG.Clear(Color.Transparent); DrawMouseTrail(frameG, 0.2); Push();
+            frameG.Clear(Color.Transparent); AnimateInterference(); DrawMouseTrail(frameG, 0.2); Push();
             return;
         }
 
@@ -580,7 +586,7 @@ class PrankForm : Form
         {
             double avg = benchFrames > 0 ? benchMs / benchFrames : 0;
             File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "bench.txt"),
-                "tela " + W + "x" + H + "\nframes " + benchFrames + "\nms/frame " + avg.ToString("0.0") + "\nfps_max " + (avg > 0 ? (1000 / avg).ToString("0") : "-") + "\nfps_real " + (benchFrames / 12.0).ToString("0.0") + "\n");
+                "tela " + W + "x" + H + "\nframes " + benchFrames + "\nms/frame " + avg.ToString("0.0") + "\nfps_max " + (avg > 0 ? (1000 / avg).ToString("0") : "-") + "\nfps_real " + (benchFrames / (double)BenchSecs).ToString("0.0") + "\n");
         }
         catch { }
     }
@@ -624,16 +630,57 @@ class PrankForm : Form
         var cur = new PointF((float)cubeCX, (float)cubeCY);
         if (hasLastCube) cubeSegs.Add(new float[] { lastCube.X, lastCube.Y, cur.X, cur.Y, frame, (frame * 3) % 360 });
         lastCube = cur; hasLastCube = true;
-        // trechos que chegaram na largura maxima ficam gravados no dano e saem da lista viva
-        while (cubeSegs.Count > 0 && SegW(cubeSegs[0]) >= TrailMaxW) { DrawSeg(damageG, cubeSegs[0], TrailMaxW); cubeSegs.RemoveAt(0); }
+        // trechos que chegaram na largura maxima vao pra MASCARA: continuam animados, mas sem custo de desenho
+        while (cubeSegs.Count > 0 && SegW(cubeSegs[0]) >= TrailMaxW) { BakeSeg(cubeSegs[0]); cubeSegs.RemoveAt(0); }
     }
     float SegW(float[] s) { return TrailW0 + (frame - s[4]) * TrailGrow; }
 
-    void DrawSeg(Graphics g, float[] s, float w)
+    // vermelho = interferencia, verde = miolo invertido (lidos por pixel em ApplyTrailMask)
+    void BakeSeg(float[] s)
     {
-        using (var p = new Pen(interfBrush, w)) { p.StartCap = p.EndCap = LineCap.Round; g.DrawLine(p, s[0], s[1], s[2], s[3]); }
-        if (w > 8) using (var p = new Pen(invBrush, w * 0.36f)) { p.StartCap = p.EndCap = LineCap.Round; g.DrawLine(p, s[0], s[1], s[2], s[3]); }
-        using (var p = new Pen(Hue(s[5], 200), Math.Min(3f, w * 0.5f))) { p.StartCap = p.EndCap = LineCap.Round; g.DrawLine(p, s[0], s[1], s[2], s[3]); }
+        using (var p = new Pen(Color.FromArgb(255, 255, 0, 0), TrailMaxW)) { p.StartCap = p.EndCap = LineCap.Round; maskG.DrawLine(p, s[0], s[1], s[2], s[3]); }
+        using (var p = new Pen(Color.FromArgb(255, 0, 255, 0), TrailMaxW * 0.36f)) { p.StartCap = p.EndCap = LineCap.Round; maskG.DrawLine(p, s[0], s[1], s[2], s[3]); }
+        int r = (int)TrailMaxW / 2 + 2;
+        maskMinY = Math.Max(0, Math.Min(maskMinY, (int)Math.Min(s[1], s[3]) - r));
+        maskMaxY = Math.Min(H - 1, Math.Max(maskMaxY, (int)Math.Max(s[1], s[3]) + r));
+    }
+
+    // a cada frame: textura de interferencia nova + rolagem + rasgos horizontais
+    void AnimateInterference()
+    {
+        interfBrush = interfBrushes[frame & 3];
+        interfBrush.ResetTransform();
+        interfBrush.TranslateTransform((frame * 11) & 255, (frame * 5) & 255);
+        int baseShift = frame * 11;
+        for (int y = 0; y < H; )
+        {
+            int h = rnd.Next(2, 14), sh = baseShift + (rnd.Next(100) < 18 ? rnd.Next(-70, 70) : 0);
+            for (int k = 0; k < h && y < H; k++, y++) rowShift[y] = sh;
+        }
+    }
+
+    // pinta o rastro antigo direto nos pixels do frame (estatica viva + miolo invertido)
+    unsafe void ApplyTrailMask()
+    {
+        if (maskMaxY < 0) return;
+        frameG.Flush(FlushIntention.Sync); maskG.Flush(FlushIntention.Sync);
+        var md = maskBmp.LockBits(new Rectangle(0, 0, W, H), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+        try
+        {
+            int* m = (int*)md.Scan0; int* f = (int*)dibBits; int scrollY = frame * 5;
+            fixed (int* tp = interfPx[frame & 3]) fixed (int* op = origPx)
+                for (int y = maskMinY; y <= maskMaxY; y++)
+                {
+                    int ty = ((y - scrollY) & 255) << 8, sh = rowShift[y], row = y * W;
+                    for (int x = 0; x < W; x++)
+                    {
+                        int mv = m[row + x]; if (mv == 0) continue;
+                        if ((mv & 0xFF00) != 0) f[row + x] = unchecked((int)0xFF000000) | (~op[row + x] & 0xFFFFFF);
+                        else f[row + x] = tp[ty + ((x + sh) & 255)];
+                    }
+                }
+        }
+        finally { maskBmp.UnlockBits(md); }
     }
 
     // desenha o rastro vivo do mais velho (grosso) pro mais novo (fino), em blocos continuos
@@ -699,6 +746,8 @@ class PrankForm : Form
         if (bsodOn) { DrawBsodCorrupt(frameG); return; }
         DrawMeltGhost(frameG, t, 6 + 10 * t);
         frameG.DrawImageUnscaled(damage, 0, 0);
+        AnimateInterference();
+        ApplyTrailMask();
         DrawCubeTrail(frameG);
         DrawAct(frameG, t);
         DrawInterference(frameG, t, transFrames > 0);

@@ -12,7 +12,7 @@ Write-Host "2/3  Gerando insomniac.ico..."
 Start-Process -FilePath "$dir\MakeIcon.exe" -WorkingDirectory $dir -Wait -NoNewWindow
 
 Write-Host "3/3  Compilando Insomniac548.exe..."
-& $csc /nologo /target:winexe /win32icon:"$dir\insomniac.ico" /out:"$dir\Insomniac548.exe" /reference:System.Drawing.dll /reference:System.Windows.Forms.dll "$dir\GdiPrank.cs" "$dir\WinIcons.cs"
+& $csc /nologo /unsafe /target:winexe /win32icon:"$dir\insomniac.ico" /out:"$dir\Insomniac548.exe" /reference:System.Drawing.dll /reference:System.Windows.Forms.dll "$dir\GdiPrank.cs" "$dir\WinIcons.cs"
 if ($LASTEXITCODE -ne 0) { throw "falha compilando Insomniac548" }
 
 Write-Host "OK -> $dir\Insomniac548.exe"
