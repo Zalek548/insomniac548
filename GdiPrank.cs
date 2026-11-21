@@ -778,17 +778,41 @@ class PrankForm : Form
 
     void DrawSigil(Graphics g)
     {
-        float cx = W / 2f, sp = 30;
-        float top = H * 0.05f, bottom = H * 0.95f, len = bottom - top;
-        float armY = top + len * 0.32f, armHalf = len * 0.36f;
-        // cruz: barras com 2 X de largura; os X pulsam numa onda que sai do cruzamento
+        float cx = W / 2f, sp = 27;
+        float top = H * 0.04f, bottom = H * 0.96f, len = bottom - top;
+        float armY = top + len * 0.32f, armHalf = len * 0.37f;
+        float bw = sp * 3;                                   // 3 X de largura
+        var vRect = new RectangleF(cx - bw / 2 - 4, top - sp / 2, bw + 8, len + sp);
+        var hRect = new RectangleF(cx - armHalf - sp / 2, armY - bw / 2 - 4, armHalf * 2 + sp, bw + 8);
+
+        // destaque: brilho vermelho pulsando em volta + corpo escuro preenchido
+        float glow = 10 + 6 * (float)Math.Sin(frame * 0.15);
+        using (var gp = new GraphicsPath { FillMode = FillMode.Winding })
+        {
+            gp.AddRectangle(vRect); gp.AddRectangle(hRect);
+            using (var p = new Pen(Color.FromArgb(70, 255, 20, 30), glow * 3)) g.DrawPath(p, gp);
+            using (var p = new Pen(Color.FromArgb(130, 255, 40, 40), glow)) g.DrawPath(p, gp);
+            using (var b = new SolidBrush(Color.FromArgb(185, 8, 0, 0))) g.FillPath(b, gp);
+            // recheio baguncado: estatica viva por dentro
+            using (var tb = new TextureBrush(staticSoft[frame & 3])) { tb.TranslateTransform(rnd.Next(256), rnd.Next(256)); g.FillPath(tb, gp); }
+            using (var p = new Pen(Color.FromArgb(220, 255, 255, 255), 2)) g.DrawPath(p, gp);
+        }
+
+        // cruz: barras com 3 X de largura; cada X tem desvio/tamanho proprio e pulsa em onda
         for (float y = top; y <= bottom; y += sp)
-            for (int c = -1; c <= 1; c += 2)
-                SigilX(g, cx + c * sp / 2f, y, cx, armY);
+            for (int c = -1; c <= 1; c++)
+                SigilX(g, cx + c * sp, y, cx, armY);
         for (float x = cx - armHalf; x <= cx + armHalf; x += sp)
         {
-            if (Math.Abs(x - cx) < sp) continue;
-            for (int c = -1; c <= 1; c += 2) SigilX(g, x, armY + c * sp / 2f, cx, armY);
+            if (Math.Abs(x - cx) < sp * 1.5f) continue;
+            for (int c = -1; c <= 1; c++) SigilX(g, x, armY + c * sp, cx, armY);
+        }
+        // baguncca por dentro: X extras aparecendo e sumindo em lugares aleatorios da cruz
+        for (int i = 0; i < 26; i++)
+        {
+            bool vert = rnd.Next(5) < 3;
+            var r = vert ? vRect : hRect;
+            BlitX(g, XFor(12 + rnd.Next(30)), r.X + (float)rnd.NextDouble() * r.Width, r.Y + (float)rnd.NextDouble() * r.Height);
         }
         // pentagrama de alertas amarelos no cruzamento: gira devagar e os alertas "correm" pelas linhas
         float R = Math.Min(W, H) * 0.2f, rot = (float)(frame * 0.012 - Math.PI / 2);
@@ -819,8 +843,10 @@ class PrankForm : Form
     void SigilX(Graphics g, float x, float y, float cx, float cy)
     {
         double d = Math.Sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy));
-        float size = 22 + 12 * (float)Math.Sin(frame * 0.22 - d * 0.03);
-        float jx = (float)(1.5 * Math.Sin(frame * 0.5 + y)), jy = (float)(1.5 * Math.Cos(frame * 0.45 + x));
+        int h = (((int)x * 73856093) ^ ((int)y * 19349663)) & 1023;      // "personalidade" fixa de cada X
+        float size = 20 + (h % 14) + 10 * (float)Math.Sin(frame * 0.22 - d * 0.03 + h);
+        float amp = 3 + (h % 7);
+        float jx = (float)(amp * Math.Sin(frame * (0.3 + (h % 5) * 0.08) + h)), jy = (float)(amp * Math.Cos(frame * (0.27 + (h % 3) * 0.1) + h * 0.7));
         BlitX(g, XFor(size), x + jx, y + jy);
     }
 
