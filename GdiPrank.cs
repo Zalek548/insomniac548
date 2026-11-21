@@ -781,7 +781,7 @@ class PrankForm : Form
         float cx = W / 2f, sp = 36;                          // maior que antes
         float top = -H * 0.01f, bottom = H * 1.01f, len = bottom - top;
         // proporcao de cruz latina: braco curto e alto, haste de baixo bem mais longa
-        float armY = H * 0.33f, armHalf = H * 0.25f;
+        float armY = H * 0.33f, armHalf = H * 0.36f;   // braco = ~70% da altura da haste (passa do pentagrama)
         float bw = sp * 3;                                   // 3 X de largura
         var vRect = new RectangleF(cx - bw / 2 - 4, top - sp / 2, bw + 8, len + sp);
         var hRect = new RectangleF(cx - armHalf - sp / 2, armY - bw / 2 - 4, armHalf * 2 + sp, bw + 8);
