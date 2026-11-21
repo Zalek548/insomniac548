@@ -100,6 +100,9 @@ class PrankForm : Form
     // ROTEIRO: cada minuto tem o seu efeito (e o seu som). 10 minutos = 10 atos.
     // 0 derreter | 5 onda | 6 estatica | 4 espelho | 2 tunel | 3 matrix | 1 roda | 7 inversao | 10 mosaico | 8 tomada por X
     static readonly int[] PLAN = { 0, 5, 6, 4, 2, 3, 1, 7, 10, 8 };
+    // payloads extras na segunda metade (30s-60s) dos minutos 1 a 8
+    static readonly int[] PLAN2 = { 11, 13, 12, 16, 14, 15, 18, 17 };
+    static readonly int[] BENCH_PLAN = { 0, 5, 6, 4, 2, 3, 1, 7, 10, 8, 11, 12, 13, 14, 15, 16, 17, 18 };
     volatile int act = 0; volatile bool intro = true;
     int transFrames = 0;                  // estouro de interferencia na troca de minuto
     double finalProg = 0;                 // progresso do ultimo minuto (tela tomada por X)
@@ -405,6 +408,16 @@ class PrankForm : Form
                        return (int)(128 + (r.Next(256) - 128) * gate * 0.85 + ((t >> 3) & 32) - 16); }
             case 7:  return (int)((t * 5 & t >> 7) | (t * 3 & t >> 10)) ^ (int)(t >> 6 & t >> 9);                // inversao
             case 10: return (int)((t * 9 & t >> 4) | (t * 5 & t >> 7) | (t * 3 & t >> 10)) - 1;                 // mosaico
+            // ---- sons dos payloads extras (todos originais) ----
+            case 11: return (int)((t * ((t >> 8 & 5) + 3) & t >> 3) | (t >> 6 & 48)) ^ (int)(t >> 11 & 31);     // 4 cores: degraus chiclete
+            case 12: { double sw = 2 * Math.PI / 8000.0 * (120.0 * t + 4000.0 * Math.Sin(t / 9000.0) * (t & 0x3FFF) / 16384.0); // redemoinho: ralo descendo
+                       return (int)(128 + 70 * Math.Sin(sw) + 40 * Math.Sin(sw * 1.5 + t / 3000.0) + ((t >> 4) & 12)); }
+            case 13: { int gate = (int)((t >> 10) % 6); return gate < 4 ? (int)(r.Next(170) + ((t * 3 >> 2) & 64)) : (int)((t * 2 & t >> 5) & 120); } // estatica vermelha
+            case 14: return (int)(t * ((t >> 11 & t >> 7) % 6 + 1) >> 1) ^ (int)(t >> 4 & t >> 9);             // contornos: arpejo quebrado
+            case 15: return (int)((t * (t >> 6 & 11) & 200) + (t >> 2 & t >> 8 & 55));                           // riscos diagonais
+            case 16: return (int)(t * ((t >> 7 & 6) + 1) ^ (t >> 3 | t >> 9)) & (int)((t >> 12 & 1) == 0 ? 255 : 127); // linhas rasgadas
+            case 17: return (int)(((t >> 5) * (t >> 5 & 7 | 2)) & 96) + (int)((t >> 13 & 3) == 3 ? (t * 4 & 63) : 0) + 64; // xadrez: bip de fliperama
+            case 18: return (int)(128 + (r.Next(120) - 60) * (0.4 + 0.6 * ((t >> 9) & 1)) + ((t >> 1 & t >> 7) & 30)); // estatica cinza
             default: return (int)((t & t >> 8) * (t >> 4 & 7));                                                 // ondas
         }
     }
@@ -479,10 +492,14 @@ class PrankForm : Form
         }
 
         // ---- roteiro: um efeito (e um som) diferente por minuto ----
-        int planIdx = bench ? (int)((elapsed - benchOffset) / 1.2) % PLAN.Length : Math.Min(PLAN.Length - 1, (int)(elapsed / 60));
-        if (PLAN[planIdx] != act)
+        int planIdx = bench ? (int)((elapsed - benchOffset) / 1.2) % BENCH_PLAN.Length : Math.Min(PLAN.Length - 1, (int)(elapsed / 60));
+        int want = bench ? BENCH_PLAN[planIdx] : PLAN[planIdx];
+        // segunda metade dos minutos 1..8: payload extra (com som proprio)
+        if (!bench && planIdx >= 1 && planIdx <= 8 && elapsed % 60 >= 30) want = PLAN2[planIdx - 1];
+        if (want != act)
         {
-            act = PLAN[planIdx]; transFrames = 24;
+            if (want >= 11) PreparePayload(want);
+            act = want; transFrames = 24;
             if (act == 7 && invLevels == null) BuildInvLevels();
             if (act == 10) for (int i = 0; i < mosOff.Length; i++) mosOff[i] = mosTarget[i] = PointF.Empty;
         }
@@ -957,7 +974,289 @@ class PrankForm : Form
             case 7: DrawInvertPulse(g, s); break;
             case 8: DrawTakeover(g, s); break;
             case 10: DrawMosaic(g, s); break;
+            case 11: DrawQuadTint(g, s); break;
+            case 12: DrawVortex(g, s); break;
+            case 13: DrawRedStatic(g, s); break;
+            case 14: DrawEdges(g, s); break;
+            case 15: DrawDiagSmear(g, s); break;
+            case 16: DrawShred(g, s); break;
+            case 17: DrawCheckerBands(g, s); break;
+            case 18: DrawGrayStairs(g, s); break;
         }
+    }
+
+    // ================= PAYLOADS DA SEGUNDA METADE DE CADA MINUTO =================
+    // (todos feitos a partir do print da tela; nada mexe no PC de verdade)
+    int lw, lh; int[] lowPx; Bitmap lowBmp; Bitmap normFull;
+    Bitmap[] quadTint; float[] vR, vA; Bitmap edgeWhite, edgeRainbow;
+    TextureBrush[] redNoise, grayNoise; TextureBrush checkerBrush;
+
+    void EnsureLow()
+    {
+        if (lowPx != null) return;
+        lw = W / 4; lh = H / 4; lowPx = new int[lw * lh];
+        for (int y = 0; y < lh; y++) for (int x = 0; x < lw; x++) lowPx[y * lw + x] = origPx[(y * 4) * W + x * 4] | unchecked((int)0xFF000000);
+        lowBmp = NewP(lw, lh);
+    }
+
+    // prepara o que o payload precisa so quando ele entra (pra nao pesar o inicio)
+    void PreparePayload(int a)
+    {
+        EnsureLow();
+        if (a == 11 && quadTint == null)
+        {
+            int qw = W / 16, qh = H / 16; quadTint = new Bitmap[6];
+            for (int v = 0; v < 6; v++)
+            {
+                var px = new int[qw * qh];
+                for (int y = 0; y < qh; y++) for (int x = 0; x < qw; x++)
+                {
+                    int c = origPx[(y * 16) * W + x * 16], r = (c >> 16) & 255, gg = (c >> 8) & 255, b = c & 255;
+                    int l = (r + gg + b) / 3, n = rnd.Next(60);
+                    int nr, ng, nb;
+                    switch (v)
+                    {
+                        case 0: nr = l / 3; ng = 120 + l / 2; nb = 140 + l / 2; break;         // ciano
+                        case 1: nr = 150 + l / 2; ng = l / 4; nb = 90 + l / 2; break;          // magenta
+                        case 2: nr = l / 3; ng = 130 + l / 2; nb = l / 4; break;               // verde
+                        case 3: nr = l / 4; ng = l / 3; nb = 120 + l / 2; break;               // azul
+                        case 4: nr = 140 + l / 2; ng = l / 5; nb = l / 5; break;               // vermelho
+                        default: nr = b; ng = r; nb = gg; break;                               // canais trocados
+                    }
+                    nr = Math.Min(255, (nr + n) & 0xF0); ng = Math.Min(255, (ng + n) & 0xF0); nb = Math.Min(255, (nb + n) & 0xF0);
+                    px[y * qw + x] = unchecked((int)0xFF000000) | (nr << 16) | (ng << 8) | nb;
+                }
+                var bmp = NewP(qw, qh); var d = bmp.LockBits(new Rectangle(0, 0, qw, qh), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+                Marshal.Copy(px, 0, d.Scan0, px.Length); bmp.UnlockBits(d); quadTint[v] = bmp;
+            }
+        }
+        if (a == 12 && vR == null)
+        {
+            vR = new float[lw * lh]; vA = new float[lw * lh];
+            float ax = lw / 2f, ay = lh / 2f;
+            for (int y = 0; y < lh; y++) for (int x = 0; x < lw; x++)
+            {
+                float nx = (x - ax) / ax, ny = (y - ay) / ay;
+                vR[y * lw + x] = (float)Math.Sqrt(nx * nx + ny * ny); vA[y * lw + x] = (float)Math.Atan2(ny, nx);
+            }
+        }
+        if (a == 13 && redNoise == null)
+        {
+            redNoise = new TextureBrush[4];
+            for (int i = 0; i < 4; i++)
+            {
+                var px = new int[256 * 256];
+                for (int k = 0; k < px.Length; k++) { int v = rnd.Next(256), r = 90 + v * 150 / 255, gg = v / 9; px[k] = (235 << 24) | ((r * 235 / 255) << 16) | ((gg * 235 / 255) << 8) | (gg * 235 / 255); }
+                redNoise[i] = new TextureBrush(FromPx(px, 256, 256));
+            }
+        }
+        if (a == 14 && edgeWhite == null)
+        {
+            var pw = new int[W * H]; var pr = new int[W * H];
+            for (int y = 1; y < H - 1; y++)
+                for (int x = 1; x < W - 1; x++)
+                {
+                    int i = y * W + x;
+                    int gx = Lum(origPx[i + 1]) - Lum(origPx[i - 1]), gy = Lum(origPx[i + W]) - Lum(origPx[i - W]);
+                    int m = Math.Abs(gx) + Math.Abs(gy);
+                    if (m < 28) { pw[i] = pr[i] = unchecked((int)0xFF000000); continue; }
+                    int v = Math.Min(255, m * 2);
+                    pw[i] = unchecked((int)0xFF000000) | (v << 16) | (v << 8) | v;
+                    Color h = Hue(x * 0.25 + y * 0.6, 255);
+                    pr[i] = unchecked((int)0xFF000000) | ((h.R * v / 255) << 16) | ((h.G * v / 255) << 8) | (h.B * v / 255);
+                }
+            edgeWhite = FromPx(pw, W, H); edgeRainbow = FromPx(pr, W, H);
+        }
+        if ((a == 16) && normFull == null) { normFull = NewP(W, H); FillTinted(normFull, 255, false); }
+        if (a == 17 && checkerBrush == null)
+        {
+            int sq = 22, n = 12; var bmp = NewP(sq * n, sq * 2);
+            Color[] pal = { Color.FromArgb(220, 30, 60), Color.FromArgb(40, 190, 80), Color.FromArgb(40, 70, 220), Color.FromArgb(240, 200, 40) };
+            using (var g = Graphics.FromImage(bmp))
+                for (int row = 0; row < 2; row++)
+                    for (int c = 0; c < n; c++)
+                        using (var b = new SolidBrush(pal[(c + row) % 4])) g.FillRectangle(b, c * sq + 1, row * sq + 1, sq - 2, sq - 2);
+            checkerBrush = new TextureBrush(bmp);
+        }
+        if (a == 18 && grayNoise == null)
+        {
+            grayNoise = new TextureBrush[4];
+            for (int i = 0; i < 4; i++)
+            {
+                int bias = i < 2 ? 40 : 150;
+                var px = new int[256 * 256];
+                for (int k = 0; k < px.Length; k++) { int v = Math.Min(255, bias + rnd.Next(110)); px[k] = unchecked((int)0xFF000000) | (v << 16) | (v << 8) | v; }
+                grayNoise[i] = new TextureBrush(FromPx(px, 256, 256));
+            }
+        }
+    }
+
+    static int Lum(int c) { return (((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255)) / 10; }
+    static Bitmap FromPx(int[] px, int w, int h)
+    {
+        var bmp = NewP(w, h); var d = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+        Marshal.Copy(px, 0, d.Scan0, px.Length); bmp.UnlockBits(d); return bmp;
+    }
+    void PushLow(int[] px)
+    {
+        var d = lowBmp.LockBits(new Rectangle(0, 0, lw, lh), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+        Marshal.Copy(px, 0, d.Scan0, px.Length); lowBmp.UnlockBits(d);
+    }
+    int[] lowOut;
+
+    // 11: a tela vira 4 copias pixeladas, cada uma de uma cor, trocando de lugar + blocos "datamosh"
+    void DrawQuadTint(Graphics g, double s)
+    {
+        int qw = quadTint[0].Width, qh = quadTint[0].Height, hw = W / 2, hh = H / 2;
+        int beat = frame / 10;
+        for (int q = 0; q < 4; q++)
+        {
+            int jx = rnd.Next(100) < 20 ? rnd.Next(-20, 20) : 0;
+            g.DrawImage(quadTint[(beat + q * 2) % 6], new Rectangle((q & 1) * hw + jx, (q >> 1) * hh, hw, hh), 0, 0, qw, qh, GraphicsUnit.Pixel);
+        }
+        int blocks = (int)(10 + 40 * s);
+        for (int i = 0; i < blocks; i++)
+        {
+            int bw = rnd.Next(2, 9), bh = rnd.Next(1, 6), sx = rnd.Next(qw - bw), sy = rnd.Next(qh - bh);
+            int dx = rnd.Next(W - bw * 16), dy = rnd.Next(H - bh * 16);
+            g.DrawImage(quadTint[rnd.Next(6)], new Rectangle(dx, dy, bw * 16, bh * 16), sx, sy, bw, bh, GraphicsUnit.Pixel);
+        }
+        // faixas verticais escorrendo (como tinta pingando nas copias)
+        for (int i = 0; i < 6; i++) { int x = rnd.Next(W), h = rnd.Next(20, 120); using (var b = new SolidBrush(Hue(rnd.Next(360), 160))) g.FillRectangle(b, x, rnd.Next(H - h), rnd.Next(3, 10), h); }
+    }
+
+    // 12: redemoinho: a tela gira pra dentro de um disco que vai torcendo cada vez mais
+    unsafe void DrawVortex(Graphics g, double s)
+    {
+        if (lowOut == null || lowOut.Length != lw * lh) lowOut = new int[lw * lh];
+        float ax = lw / 2f, ay = lh / 2f;
+        double twist = (2.5 + 4 * s) * Math.Sin(frame * 0.025) + frame * 0.04;
+        double zoom = 1 + 0.12 * Math.Sin(frame * 0.07);
+        fixed (int* src = lowPx) fixed (int* dst = lowOut) fixed (float* pr = vR) fixed (float* pa = vA)
+            for (int i = 0, n = lw * lh; i < n; i++)
+            {
+                float r = pr[i];
+                if (r >= 0.94f) { dst[i] = src[i]; continue; }
+                double k = 1 - r / 0.94; double a = pa[i] + twist * k * k; double rr = r * zoom;
+                int sx = (int)(ax + Math.Cos(a) * rr * ax), sy = (int)(ay + Math.Sin(a) * rr * ay);
+                if (sx < 0) sx = 0; if (sx >= lw) sx = lw - 1; if (sy < 0) sy = 0; if (sy >= lh) sy = lh - 1;
+                dst[i] = src[sy * lw + sx];
+            }
+        PushLow(lowOut);
+        g.DrawImage(lowBmp, new Rectangle(0, 0, W, H), 0, 0, lw, lh, GraphicsUnit.Pixel);
+        float ex = W * 0.47f, ey = H * 0.47f;
+        using (var p = new Pen(Color.FromArgb(230, 40, 90, 210), 14)) g.DrawEllipse(p, W / 2f - ex, H / 2f - ey, ex * 2, ey * 2);
+        using (var p = new Pen(Color.FromArgb(180, 160, 200, 255), 3)) g.DrawEllipse(p, W / 2f - ex + 9, H / 2f - ey + 9, ex * 2 - 18, ey * 2 - 18);
+    }
+
+    // 13: a tela inunda de estatica vermelha e os icones de erro ficam boiando nela
+    void DrawRedStatic(Graphics g, double s)
+    {
+        var b = redNoise[frame & 3]; b.ResetTransform(); b.TranslateTransform(rnd.Next(256), rnd.Next(256));
+        g.FillRectangle(b, 0, 0, W, H);
+        for (int i = 0; i < 10; i++)
+        {
+            float x = (float)((i * 397 + frame * (2 + i % 3)) % W), y = (float)((i * 211 + 40 * Math.Sin(frame * 0.05 + i)) % H + H) % H;
+            if (i % 2 == 0) BlitX(g, XFor(26), x, y); else BlitWarn(g, 30, x, y);
+        }
+        if (rnd.Next(6) == 0) { int y = rnd.Next(H - 30); g.DrawImage(invFull, new Rectangle(0, y, W, 30), 0, y, W, 30, GraphicsUnit.Pixel); }
+    }
+
+    // 14: so os contornos da tela sobram, num fundo preto, rebolando em faixas
+    void DrawEdges(Graphics g, double s)
+    {
+        var src = (frame / 12) % 2 == 0 ? edgeRainbow : edgeWhite;
+        int band = 36;
+        for (int y = 0; y < H; y += band)
+        {
+            int h = Math.Min(band, H - y);
+            int off = (int)((10 + 30 * s) * Math.Sin(y * 0.02 + frame * 0.2));
+            g.DrawImage(src, new Rectangle(off, y, W, h), 0, y, W, h, GraphicsUnit.Pixel);
+        }
+        for (int i = 0; i < 5; i++)
+        {
+            int y0 = rnd.Next(H);
+            using (var p = new Pen(Hue(rnd.Next(3) * 120, 200), 2)) g.DrawBezier(p, 0, y0, W / 3, y0 + rnd.Next(-200, 200), W * 2 / 3, y0 + rnd.Next(-200, 200), W, y0 + rnd.Next(-100, 100));
+        }
+    }
+
+    // 15: a tela escorre em riscos diagonais, cada risco puxando a imagem pra um lado
+    unsafe void DrawDiagSmear(Graphics g, double s)
+    {
+        if (lowOut == null || lowOut.Length != lw * lh) lowOut = new int[lw * lh];
+        int slow = frame / 3, amp = (int)(12 + 40 * s);
+        fixed (int* src = lowPx) fixed (int* dst = lowOut)
+            for (int y = 0; y < lh; y++)
+                for (int x = 0; x < lw; x++)
+                {
+                    int line = x - y + 4096;
+                    uint hh = unchecked((uint)line * 2654435761u);
+                    int hsh = (int)(hh >> 7) ^ slow * 7919;
+                    int d = ((hsh >> 3) & 1023) % amp + ((line + frame) & 7);
+                    int sx = x + d, sy = y + d; if (sx >= lw) sx -= lw; if (sy >= lh) sy -= lh;
+                    int c = src[sy * lw + sx];
+                    if (((hsh >> 13) & 15) == 0) c ^= 0x00FFFFFF;         // alguns riscos invertidos
+                    else if (((hsh >> 13) & 15) < 3) c = (c & unchecked((int)0xFF000000)) | ((c & 0x00FEFEFE) >> 1) | (Hue(line * 9, 255).ToArgb() & 0x007F7F7F);
+                    dst[y * lw + x] = c;
+                }
+        PushLow(lowOut);
+        g.DrawImage(lowBmp, new Rectangle(0, 0, W, H), 0, 0, lw, lh, GraphicsUnit.Pixel);
+    }
+
+    // 16: a tela rasga em linhas finas que deslizam pros lados, com riscos coloridos
+    void DrawShred(Graphics g, double s)
+    {
+        for (int y = 0; y < H; )
+        {
+            int h = rnd.Next(2, 7);
+            int off = (int)((60 + 200 * s) * Math.Sin(y * 0.013 + frame * 0.11)) + (rnd.Next(100) < 25 ? rnd.Next(-120, 120) : 0);
+            var src = rnd.Next(100) < 30 ? invFull : normFull;
+            g.DrawImage(src, new Rectangle(off, y, W, h), 0, y, W, h, GraphicsUnit.Pixel);
+            if (rnd.Next(100) < 12) using (var b = new SolidBrush(Hue(rnd.Next(360), 200))) g.FillRectangle(b, rnd.Next(W / 2), y, rnd.Next(W / 4, W), Math.Max(1, h / 2));
+            y += h;
+        }
+    }
+
+    // 17: faixas de quadradinhos coloridos em diagonal descendo por uma tela preta
+    void DrawCheckerBands(Graphics g, double s)
+    {
+        using (var b = new SolidBrush(Color.FromArgb(225, 0, 0, 0))) g.FillRectangle(b, 0, 0, W, H);
+        int bandH = 132, gap = 260;
+        for (int k = 0; k < H / gap + 2; k++)
+        {
+            int y = (frame * 3 + k * gap) % (H + bandH) - bandH;
+            // cada linha de quadrados anda 1 quadrado pro lado: forma a diagonal
+            for (int r = 0; r < bandH / 22; r++)
+            {
+                checkerBrush.ResetTransform();
+                checkerBrush.TranslateTransform(((frame * (k % 2 == 0 ? 5 : -5)) + r * 22) % 264, y + r * 22);
+                g.FillRectangle(checkerBrush, 0, y + r * 22, W, 22);
+            }
+        }
+        // pontinho perdido piscando
+        using (var b = new SolidBrush(Hue(frame * 10, 255))) g.FillRectangle(b, W / 2 + rnd.Next(-200, 200), H * 3 / 4, 6, 6);
+    }
+
+    // 18: estatica cinza que avanca em degraus pela tela (claro de um lado, escuro do outro)
+    void DrawGrayStairs(Graphics g, double s)
+    {
+        var dark = grayNoise[frame & 1]; var light = grayNoise[2 + (frame & 1)];
+        dark.ResetTransform(); dark.TranslateTransform(rnd.Next(256), rnd.Next(256));
+        light.ResetTransform(); light.TranslateTransform(rnd.Next(256), rnd.Next(256));
+        g.FillRectangle(light, 0, 0, W, H);
+        int steps = 7, sw = W / steps;
+        double prog = (frame % 240) / 240.0;
+        using (var path = new GraphicsPath())
+        {
+            for (int i = 0; i < steps; i++)
+            {
+                float top = (float)(H * (1 - prog * 1.6) + i * H / (float)steps * 0.9 - H * 0.2);
+                if (top < 0) top = 0; if (top >= H) continue;
+                path.AddRectangle(new RectangleF(W - (i + 1) * sw, top, sw + 1, H - top));
+            }
+            g.FillPath(dark, path);
+        }
+        using (var p = new Pen(Color.FromArgb(120, 0, 0, 0), 18)) g.DrawRectangle(p, 0, 0, W, H);
     }
 
     // mosaico: a tela quebra em blocos que deslizam suavemente pra fora do lugar e voltam
