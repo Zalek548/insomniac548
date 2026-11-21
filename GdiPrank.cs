@@ -290,6 +290,13 @@ class PrankForm : Form
         }
         xBmp = new Bitmap[XS.Length];
         for (int i = 0; i < XS.Length; i++) xBmp[i] = MakeX3D(XS[i]);
+        warnBmp = new Bitmap[WS.Length];
+        for (int i = 0; i < WS.Length; i++)
+        {
+            var bmp = NewP(WS[i] + 4, WS[i] + 4);
+            using (var g = Graphics.FromImage(bmp)) { g.SmoothingMode = SmoothingMode.AntiAlias; WinIcons.Draw(g, WinIcons.Warning, 2, 2, WS[i]); }
+            warnBmp[i] = bmp;
+        }
         // 4 quadros de interferencia: alternam a cada frame + rolam/rasgam = estatica viva
         interfBrushes = new TextureBrush[4]; interfPx = new int[4][];
         for (int i = 0; i < 4; i++) interfBrushes[i] = new TextureBrush(MakeInterference(256, 225, out interfPx[i]));
@@ -755,8 +762,74 @@ class PrankForm : Form
         if (t > 0.15) DrawRipples(frameG);
         if (t > 0.4) for (int i = 0; i < ico.Length; i++) frameG.DrawImageUnscaled(iconBmp[icoT[i]], (int)ico[i].X - 3, (int)ico[i].Y - 3);
         DrawFlashes(frameG);
+        if (SigilVisible()) DrawSigil(frameG);
         if (t > 0.4) DrawSwarm(frameG);
         if (t > 0.2) DrawXCube(frameG);
+    }
+
+    // ---------- cruz de X com pentagrama de alertas (fixa no centro, sempre animada) ----------
+    // aparece em trechos de alguns minutos: 3, 5 e 7 (do segundo 15 ao 45) e no final (minuto 9, a partir dos 25s)
+    bool SigilVisible()
+    {
+        if (bench) return true;
+        int m = (int)(elapsedNow / 60); double s = elapsedNow % 60;
+        return ((m == 3 || m == 5 || m == 7) && s >= 15 && s < 45) || (m == 9 && s >= 25);
+    }
+
+    void DrawSigil(Graphics g)
+    {
+        float cx = W / 2f, sp = 30;
+        float top = H * 0.05f, bottom = H * 0.95f, len = bottom - top;
+        float armY = top + len * 0.32f, armHalf = len * 0.36f;
+        // cruz: barras com 2 X de largura; os X pulsam numa onda que sai do cruzamento
+        for (float y = top; y <= bottom; y += sp)
+            for (int c = -1; c <= 1; c += 2)
+                SigilX(g, cx + c * sp / 2f, y, cx, armY);
+        for (float x = cx - armHalf; x <= cx + armHalf; x += sp)
+        {
+            if (Math.Abs(x - cx) < sp) continue;
+            for (int c = -1; c <= 1; c += 2) SigilX(g, x, armY + c * sp / 2f, cx, armY);
+        }
+        // pentagrama de alertas amarelos no cruzamento: gira devagar e os alertas "correm" pelas linhas
+        float R = Math.Min(W, H) * 0.2f, rot = (float)(frame * 0.012 - Math.PI / 2);
+        var pts = new PointF[5];
+        for (int i = 0; i < 5; i++) { double a = rot + i * 2 * Math.PI / 5; pts[i] = new PointF(cx + (float)Math.Cos(a) * R, armY + (float)Math.Sin(a) * R); }
+        for (int i = 0; i < 5; i++)
+        {
+            PointF a = pts[i], b = pts[(i + 2) % 5];
+            float dx = b.X - a.X, dy = b.Y - a.Y, L = (float)Math.Sqrt(dx * dx + dy * dy);
+            int n = (int)(L / 34);
+            float run = (frame % 20) / 20f;                    // alertas deslizando ao longo da linha
+            for (int k = 0; k < n; k++)
+            {
+                float f = (k + run) / n; float px = a.X + dx * f, py = a.Y + dy * f;
+                double puls = Math.Sin(frame * 0.25 + k * 0.6 + i);
+                BlitWarn(g, 26 + (float)(8 * puls), px, py);
+            }
+        }
+        // anel de alertas em volta, girando no sentido contrario
+        int ring = 22;
+        for (int k = 0; k < ring; k++)
+        {
+            double a = -frame * 0.02 + k * 2 * Math.PI / ring;
+            BlitWarn(g, 22 + (float)(6 * Math.Sin(frame * 0.2 + k)), cx + (float)Math.Cos(a) * (R + 28), armY + (float)Math.Sin(a) * (R + 28));
+        }
+    }
+
+    void SigilX(Graphics g, float x, float y, float cx, float cy)
+    {
+        double d = Math.Sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy));
+        float size = 22 + 12 * (float)Math.Sin(frame * 0.22 - d * 0.03);
+        float jx = (float)(1.5 * Math.Sin(frame * 0.5 + y)), jy = (float)(1.5 * Math.Cos(frame * 0.45 + x));
+        BlitX(g, XFor(size), x + jx, y + jy);
+    }
+
+    static readonly int[] WS = { 18, 24, 30, 36 };
+    Bitmap[] warnBmp;
+    void BlitWarn(Graphics g, float size, float x, float y)
+    {
+        int best = 0; for (int i = 1; i < WS.Length; i++) if (Math.Abs(WS[i] - size) < Math.Abs(WS[best] - size)) best = i;
+        var b = warnBmp[best]; g.DrawImageUnscaled(b, (int)x - b.Width / 2, (int)y - b.Height / 2);
     }
 
     void DrawAct(Graphics g, double t)
@@ -1026,7 +1099,7 @@ class PrankForm : Form
             g.DrawString("FALHA CRITICA: ESTE PC ESTA ACORDADO HA 548 HORAS", fRed, Brushes.White, lx + 6, 250);
             g.DrawString("Insomniac.exe consumiu a memoria, os sonhos e o kernel.", fRed, Brushes.White, lx + 6, 282);
             g.DrawString("Nao desligue o computador. Ele nao vai deixar.", fRed, Brushes.White, lx + 6, 314);
-            g.DrawString(pct + "% DEVORADO", fRedBig, Brushes.White, lx + 6, 370);
+            g.DrawString(pct + "% RECOMPILADO", fRedBig, Brushes.White, lx + 6, 370);
             g.DrawString("MISANTROPIA_KERNEL_0x00000548", fRed, Brushes.Black, lx + 6, 450);
             g.DrawString("ZALEK548 ESTA ONIPRESENTE", fRed, Brushes.Black, lx + 6, 480);
         }
