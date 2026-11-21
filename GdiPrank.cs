@@ -778,9 +778,9 @@ class PrankForm : Form
 
     void DrawSigil(Graphics g)
     {
-        float cx = W / 2f, sp = 27;
-        float top = H * 0.04f, bottom = H * 0.96f, len = bottom - top;
-        float armY = top + len * 0.32f, armHalf = len * 0.37f;
+        float cx = W / 2f, sp = 36;                          // maior que antes
+        float top = -H * 0.01f, bottom = H * 1.01f, len = bottom - top;
+        float armY = H * 0.42f, armHalf = Math.Min(len * 0.5f, W * 0.46f);
         float bw = sp * 3;                                   // 3 X de largura
         var vRect = new RectangleF(cx - bw / 2 - 4, top - sp / 2, bw + 8, len + sp);
         var hRect = new RectangleF(cx - armHalf - sp / 2, armY - bw / 2 - 4, armHalf * 2 + sp, bw + 8);
@@ -796,26 +796,46 @@ class PrankForm : Form
             // recheio baguncado: estatica viva por dentro
             using (var tb = new TextureBrush(staticSoft[frame & 3])) { tb.TranslateTransform(rnd.Next(256), rnd.Next(256)); g.FillPath(tb, gp); }
             using (var p = new Pen(Color.FromArgb(220, 255, 255, 255), 2)) g.DrawPath(p, gp);
+
+            // tudo que vai DENTRO da cruz e recortado no formato dela: o emaranhado nunca deforma a cruz
+            var oldClip = g.Clip; g.SetClip(gp, CombineMode.Replace);
+
+            // cruz: barras com 3 X de largura; cada X tem desvio/tamanho proprio e pulsa em onda
+            for (float y = top; y <= bottom; y += sp)
+                for (int c = -1; c <= 1; c++)
+                    SigilX(g, cx + c * sp, y, cx, armY);
+            for (float x = cx - armHalf; x <= cx + armHalf; x += sp)
+            {
+                if (Math.Abs(x - cx) < sp * 1.5f) continue;
+                for (int c = -1; c <= 1; c++) SigilX(g, x, armY + c * sp, cx, armY);
+            }
+
+            // emaranhado: "minhocas" de X serpenteando de um lado a outro dentro de cada barra
+            float half = bw / 2 - 6;
+            for (int w = 0; w < 8; w++)
+            {
+                float speed = 1.6f + (w % 3) * 0.9f, ph = w * 1.3f;
+                for (int j = 0; j < 13; j++)
+                {
+                    float along = (j * sp * 0.55f + frame * speed + w * 97) % len;
+                    float y = top + along, x = cx + half * (float)Math.Sin(along * 0.035f + ph + frame * 0.05f);
+                    BlitX(g, XFor(14 + ((j + w) % 4) * 6), x, y);
+                    float along2 = (j * sp * 0.55f + frame * speed * 1.2f + w * 131) % (armHalf * 2);
+                    float hx = cx - armHalf + along2, hy = armY + half * (float)Math.Sin(along2 * 0.04f + ph - frame * 0.06f);
+                    BlitX(g, XFor(14 + ((j + w + 2) % 4) * 6), hx, hy);
+                }
+            }
+            // e X soltos piscando pelo recheio
+            for (int i = 0; i < 20; i++)
+            {
+                var r = rnd.Next(5) < 3 ? vRect : hRect;
+                BlitX(g, XFor(12 + rnd.Next(30)), r.X + (float)rnd.NextDouble() * r.Width, r.Y + (float)rnd.NextDouble() * r.Height);
+            }
+            g.Clip = oldClip; oldClip.Dispose();
         }
 
-        // cruz: barras com 3 X de largura; cada X tem desvio/tamanho proprio e pulsa em onda
-        for (float y = top; y <= bottom; y += sp)
-            for (int c = -1; c <= 1; c++)
-                SigilX(g, cx + c * sp, y, cx, armY);
-        for (float x = cx - armHalf; x <= cx + armHalf; x += sp)
-        {
-            if (Math.Abs(x - cx) < sp * 1.5f) continue;
-            for (int c = -1; c <= 1; c++) SigilX(g, x, armY + c * sp, cx, armY);
-        }
-        // baguncca por dentro: X extras aparecendo e sumindo em lugares aleatorios da cruz
-        for (int i = 0; i < 26; i++)
-        {
-            bool vert = rnd.Next(5) < 3;
-            var r = vert ? vRect : hRect;
-            BlitX(g, XFor(12 + rnd.Next(30)), r.X + (float)rnd.NextDouble() * r.Width, r.Y + (float)rnd.NextDouble() * r.Height);
-        }
-        // pentagrama de alertas amarelos no cruzamento: gira devagar e os alertas "correm" pelas linhas
-        float R = Math.Min(W, H) * 0.2f, rot = (float)(frame * 0.012 - Math.PI / 2);
+        // pentagrama de alertas amarelos no cruzamento (bem maior): gira devagar e os alertas "correm" pelas linhas
+        float R = H * 0.36f, rot = (float)(frame * 0.012 - Math.PI / 2);
         var pts = new PointF[5];
         for (int i = 0; i < 5; i++) { double a = rot + i * 2 * Math.PI / 5; pts[i] = new PointF(cx + (float)Math.Cos(a) * R, armY + (float)Math.Sin(a) * R); }
         for (int i = 0; i < 5; i++)
@@ -1144,6 +1164,11 @@ class PrankForm : Form
                     g.DrawString(ln, fPanic, hot ? Brushes.White : gray, 6, 4 + (i - first) * lh);
                 }
             if (shown >= panicLines.Count && (bsodFrame / 15) % 2 == 0) g.FillRectangle(Brushes.LightGray, 8, 4 + (shown - first) * lh + 3, 10, 15); // cursor piscando
+            // QR code grande no canto (pontos mudando), estilo tela de panico com QR
+            int cell = Math.Max(4, (int)(H * 0.5 / QN)), total = cell * QN;
+            int qx = W - total - cell * 4, qy = H - total - cell * 4 - 24;
+            DrawQr(g, qx, qy, cell, Brushes.Black, Brushes.White);
+            g.DrawString("scan: insomniac548 crash report  [" + pct + "%]", fPanic, Brushes.White, qx - cell * 2, qy + total + cell * 2 + 4);
         }
     }
 
