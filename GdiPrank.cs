@@ -289,7 +289,6 @@ class PrankForm : Form
         xBmp = new Bitmap[XS.Length];
         for (int i = 0; i < XS.Length; i++) xBmp[i] = MakeX3D(XS[i]);
         interfTile = MakeInterference(256, 225); interfBrush = new TextureBrush(interfTile);
-        interfSoftBrush = new TextureBrush(MakeInterference(256, 40));
         mosCols = W / MosSize + 1; mosRows = H / MosSize + 1;
         mosOff = new PointF[mosCols * mosRows]; mosTarget = new PointF[mosCols * mosRows];
         staticHard = new Bitmap[4]; staticSoft = new Bitmap[4];
@@ -613,36 +612,56 @@ class PrankForm : Form
         { int x = rnd.Next(W), y = rnd.Next(H); using (var b = new SolidBrush(Color.FromArgb(rnd.Next(45, 120), rnd.Next(256), rnd.Next(256), rnd.Next(256)))) damageG.FillRectangle(b, x, y, rnd.Next(2, 9), rnd.Next(2, 9)); }
     }
 
-    // rastro do cubo: uma FAIXA continua e lisa de interferencia (textura fixa no mundo = sem emendas),
-    // com miolo de cores invertidas e um fio de cor que vai mudando
+    // rastro do cubo: cada trecho NASCE FINO e vai ENGORDANDO com o tempo, entao a ponta mais antiga
+    // e sempre a mais grossa e a que acabou de sair do cubo e a mais fina.
+    // Faixa continua de interferencia (textura fixa no mundo = sem emendas) com miolo invertido.
+    const float TrailW0 = 3f, TrailGrow = 0.3f, TrailMaxW = 120f;   // largura: 3px -> +9px/s -> ~93px aos 10s
+    readonly List<float[]> cubeSegs = new List<float[]>();          // x1,y1,x2,y2,frameNascimento,hue
+
     void CubeTrail(double t)
     {
+        if (frame % 3 != 0) return;
         var cur = new PointF((float)cubeCX, (float)cubeCY);
-        if (hasLastCube)
-        {
-            // comeca como um fio fino e vai engrossando conforme o cubo percorre a tela
-            cubeDist += Math.Sqrt((cur.X - lastCube.X) * (cur.X - lastCube.X) + (cur.Y - lastCube.Y) * (cur.Y - lastCube.Y));
-            double grow = Math.Min(1.0, cubeDist / 6000.0);
-            float w = (float)(3 + 52 * grow + 12 * grow * Math.Sin(frame * 0.05));
-            using (var p = new Pen(interfBrush, w)) { p.StartCap = p.EndCap = LineCap.Round; damageG.DrawLine(p, lastCube, cur); }
-            if (w > 8) using (var p = new Pen(invBrush, w * 0.36f)) { p.StartCap = p.EndCap = LineCap.Round; damageG.DrawLine(p, lastCube, cur); }
-            using (var p = new Pen(Hue(frame * 3, 200), Math.Min(3f, w * 0.5f))) { p.StartCap = p.EndCap = LineCap.Round; damageG.DrawLine(p, lastCube, cur); }
-            cubePath.Add(new float[] { lastCube.X, lastCube.Y, cur.X, cur.Y, w });
-            if (cubePath.Count > 900) cubePath.RemoveAt(0);
-
-            // e o rastro antigo vai se espalhando: trechos velhos ganham uma borda mais larga e suave
-            for (int k = 0; k < 3 && cubePath.Count > 30; k++)
-            {
-                int i = rnd.Next(cubePath.Count - 20); var s = cubePath[i];
-                int age = cubePath.Count - i;
-                float sw2 = Math.Min(150f, s[4] * (1.2f + age / 160f));
-                using (var p = new Pen(interfSoftBrush, sw2)) { p.StartCap = p.EndCap = LineCap.Round; damageG.DrawLine(p, s[0], s[1], s[2], s[3]); }
-            }
-        }
+        if (hasLastCube) cubeSegs.Add(new float[] { lastCube.X, lastCube.Y, cur.X, cur.Y, frame, (frame * 3) % 360 });
         lastCube = cur; hasLastCube = true;
+        // trechos que chegaram na largura maxima ficam gravados no dano e saem da lista viva
+        while (cubeSegs.Count > 0 && SegW(cubeSegs[0]) >= TrailMaxW) { DrawSeg(damageG, cubeSegs[0], TrailMaxW); cubeSegs.RemoveAt(0); }
     }
-    double cubeDist = 0; readonly List<float[]> cubePath = new List<float[]>();
-    TextureBrush interfSoftBrush;
+    float SegW(float[] s) { return TrailW0 + (frame - s[4]) * TrailGrow; }
+
+    void DrawSeg(Graphics g, float[] s, float w)
+    {
+        using (var p = new Pen(interfBrush, w)) { p.StartCap = p.EndCap = LineCap.Round; g.DrawLine(p, s[0], s[1], s[2], s[3]); }
+        if (w > 8) using (var p = new Pen(invBrush, w * 0.36f)) { p.StartCap = p.EndCap = LineCap.Round; g.DrawLine(p, s[0], s[1], s[2], s[3]); }
+        using (var p = new Pen(Hue(s[5], 200), Math.Min(3f, w * 0.5f))) { p.StartCap = p.EndCap = LineCap.Round; g.DrawLine(p, s[0], s[1], s[2], s[3]); }
+    }
+
+    // desenha o rastro vivo do mais velho (grosso) pro mais novo (fino), em blocos continuos
+    // (polilinhas com juncao arredondada: bem mais leve que centenas de tracos com ponta redonda)
+    void DrawCubeTrail(Graphics g)
+    {
+        const int K = 6;
+        var pts = new List<PointF>(K + 1);
+        int i = 0, n = cubeSegs.Count;
+        while (i < n)
+        {
+            pts.Clear(); pts.Add(new PointF(cubeSegs[i][0], cubeSegs[i][1]));
+            int startI = i;
+            while (i < n && i - startI < K)
+            {
+                var s = cubeSegs[i];
+                if (i > startI) { var pv = cubeSegs[i - 1]; if (pv[2] != s[0] || pv[3] != s[1]) break; } // buraco (tela de erro)
+                pts.Add(new PointF(s[2], s[3])); i++;
+            }
+            if (i == startI) { i++; continue; }
+            var mid = cubeSegs[(startI + i - 1) / 2];
+            float w = Math.Min(TrailMaxW, SegW(mid));
+            var arr = pts.ToArray();
+            using (var p = new Pen(interfBrush, w)) { p.LineJoin = LineJoin.Round; p.StartCap = p.EndCap = LineCap.Round; g.DrawLines(p, arr); }
+            if (w > 8) using (var p = new Pen(invBrush, w * 0.36f)) { p.LineJoin = LineJoin.Round; p.StartCap = p.EndCap = LineCap.Round; g.DrawLines(p, arr); }
+            using (var p = new Pen(Hue(mid[5], 200), Math.Min(3f, w * 0.5f))) { p.LineJoin = LineJoin.Round; g.DrawLines(p, arr); }
+        }
+    }
 
     // rastro do mouse: faixa de interferencia que afina e some (nao fica marcada pra sempre)
     void DrawMouseTrail(Graphics g, double t)
@@ -680,6 +699,7 @@ class PrankForm : Form
         if (bsodOn) { DrawBsodCorrupt(frameG); return; }
         DrawMeltGhost(frameG, t, 6 + 10 * t);
         frameG.DrawImageUnscaled(damage, 0, 0);
+        DrawCubeTrail(frameG);
         DrawAct(frameG, t);
         DrawInterference(frameG, t, transFrames > 0);
         DrawMouseTrail(frameG, t);
