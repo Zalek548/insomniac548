@@ -763,8 +763,72 @@ class PrankForm : Form
         if (t > 0.4) for (int i = 0; i < ico.Length; i++) frameG.DrawImageUnscaled(iconBmp[icoT[i]], (int)ico[i].X - 3, (int)ico[i].Y - 3);
         DrawFlashes(frameG);
         if (SigilVisible()) DrawSigil(frameG);
+        else if (GearVisible()) DrawGear(frameG);
         if (t > 0.4) DrawSwarm(frameG);
         if (t > 0.2) DrawXCube(frameG);
+    }
+
+    // ---------- engrenagem de interferencia com sorriso parado no meio ----------
+    // aparece nos minutos 2, 4, 6 e 8 (do segundo 15 ao 45); nos minutos da cruz ela nao aparece
+    bool GearVisible()
+    {
+        int m = (int)(elapsedNow / 60); double s = elapsedNow % 60;
+        return (m == 2 || m == 4 || m == 6 || m == 8) && s >= 15 && s < 45;
+    }
+
+    void DrawGear(Graphics g)
+    {
+        float cx = W / 2f, cy = H / 2f;
+        float rOut = H * 0.40f, rRoot = H * 0.33f, rHole = H * 0.25f;
+        float rRing = H * 0.215f, rRingIn = H * 0.18f;
+        const int N = 12;
+        float rot = (float)(frame * 0.02);                 // so a engrenagem gira
+        var pts = new PointF[N * 4];
+        for (int i = 0; i < N; i++)
+        {
+            double a0 = rot + i * 2 * Math.PI / N, step = 2 * Math.PI / N;
+            // dente trapezoidal: base larga na raiz, topo mais estreito
+            double[] ang = { a0, a0 + step * 0.14, a0 + step * 0.42, a0 + step * 0.56 };
+            float[] rad = { rRoot, rOut, rOut, rRoot };
+            for (int k = 0; k < 4; k++)
+                pts[i * 4 + k] = new PointF(cx + rad[k] * (float)Math.Cos(ang[k]), cy + rad[k] * (float)Math.Sin(ang[k]));
+        }
+        using (var gp = new GraphicsPath(FillMode.Alternate))
+        {
+            gp.AddPolygon(pts);
+            gp.AddEllipse(cx - rHole, cy - rHole, rHole * 2, rHole * 2);   // furo no meio
+            // brilho vermelho pulsando em volta, corpo de interferencia animada
+            float glow = 8 + 5 * (float)Math.Sin(frame * 0.17);
+            using (var p = new Pen(Color.FromArgb(60, 255, 20, 30), glow * 3)) g.DrawPath(p, gp);
+            g.FillPath(interfBrush, gp);
+            using (var p = new Pen(Color.FromArgb(230, 255, 255, 255), 3)) g.DrawPath(p, gp);
+        }
+        // furo preto, anel de interferencia, disco preto
+        using (var b = new SolidBrush(Color.FromArgb(240, 0, 0, 0))) g.FillEllipse(b, cx - rHole, cy - rHole, rHole * 2, rHole * 2);
+        using (var gp = new GraphicsPath(FillMode.Alternate))
+        {
+            gp.AddEllipse(cx - rRing, cy - rRing, rRing * 2, rRing * 2);
+            gp.AddEllipse(cx - rRingIn, cy - rRingIn, rRingIn * 2, rRingIn * 2);
+            g.FillPath(interfBrush, gp);
+            using (var p = new Pen(Color.FromArgb(200, 255, 255, 255), 2)) g.DrawPath(p, gp);
+        }
+
+        // sorriso: parado, so com um tremor leve de sinal ruim
+        float jx = rnd.Next(100) < 12 ? rnd.Next(-3, 4) : 0;
+        float fx = cx + jx, fr = H * 0.135f;
+        using (var p = new Pen(Color.FromArgb(235, 235, 235, 235), Math.Max(3f, H * 0.006f)))
+        {
+            p.StartCap = p.EndCap = LineCap.Round;
+            g.DrawEllipse(p, fx - fr, cy - fr, fr * 2, fr * 2);
+            float sw = fr * 1.1f;
+            g.DrawArc(p, fx - sw / 2, cy - sw * 0.38f, sw, sw * 0.78f, 25, 130);
+        }
+        using (var b = new SolidBrush(Color.FromArgb(235, 235, 235, 235)))
+        {
+            float ew = fr * 0.16f, eh = fr * 0.42f;
+            g.FillEllipse(b, fx - fr * 0.36f - ew / 2, cy - fr * 0.52f, ew, eh);
+            g.FillEllipse(b, fx + fr * 0.36f - ew / 2, cy - fr * 0.52f, ew, eh);
+        }
     }
 
     // ---------- cruz de X com pentagrama de alertas (fixa no centro, sempre animada) ----------
