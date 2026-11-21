@@ -91,7 +91,7 @@ class PrankForm : Form
     volatile bool running = true;
 
     // telas de erro falsas (azul / vermelha / QR preta)
-    volatile bool bsodOn = false; int bsodFrame = 0, bsodVariant = 0; double bsodPct = 0, nextBsod = -1;
+    volatile bool bsodOn = false; int bsodFrame = 0, bsodVariant = 0; double bsodPct = 0, nextBsod = -1, bsodStart = 0;
     Bitmap bsodBmp; Graphics bsodG;
     const int QN = 33; readonly bool[,] qr = new bool[QN, QN];
 
@@ -500,13 +500,14 @@ class PrankForm : Form
         // ---- telas de erro: a cada ~30s, continuando a % de onde parou ----
         if (nextBsod < 0 && t > 0.4) nextBsod = elapsed + 4;
         if (!bsodOn && nextBsod > 0 && elapsed >= nextBsod)
-        { bsodOn = true; bsodFrame = 0; bsodVariant = rnd.Next(3); }
+        { bsodOn = true; bsodFrame = 0; bsodVariant = rnd.Next(3); bsodStart = elapsed; }
         if (bsodOn)
         {
             bsodFrame++;
-            if (bsodFrame % 4 == 0 && bsodPct < 100) bsodPct = Math.Min(100, bsodPct + rnd.Next(1, 4) * 0.5);
+            // fica 10s na tela; a % sobe devagar (~8% por aparicao) pra chegar perto de 100 no fim
+            if (bsodFrame % 10 == 0 && bsodPct < 100) bsodPct = Math.Min(100, bsodPct + 0.15 + rnd.NextDouble() * 0.25);
             if (bsodFrame % 3 == 0) MutateQr(0.12);
-            if (bsodFrame > 100) { bsodOn = false; nextBsod = elapsed + (bench ? 3 : 30); }
+            if (elapsed - bsodStart >= (bench ? 2 : 10)) { bsodOn = false; nextBsod = elapsed + (bench ? 3 : 30); }
         }
         else
         {
