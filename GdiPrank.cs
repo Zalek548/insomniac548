@@ -47,7 +47,9 @@ class GdiPrank
         try { Native.SetProcessDPIAware(); } catch { }
         Application.EnableVisualStyles();
         bool bench = args.Length > 0 && args[0] == "--bench";
-        Application.Run(new PrankForm(bench));
+        int startMin = 0;   // "--min=9" comeca direto no minuto 9 (pra testar o final)
+        if (args.Length > 0 && args[0].StartsWith("--min=")) int.TryParse(args[0].Substring(6), out startMin);
+        Application.Run(new PrankForm(bench, Math.Max(0, Math.Min(9, startMin))));
     }
 }
 
@@ -95,8 +97,16 @@ class PrankForm : Form
 
     // atos: cada um = um efeito psicodelico + um som proprio
     // 0 DERRETER  1 RODA  2 TUNEL  3 MATRIX  4 ESPELHO  5 ONDA  6 ESTATICA  7 INVERSAO  8 SPAM-X  9 ONDAS
-    const int ACTS = 10;
-    volatile int act = 0; double actEnd = 22;
+    // ROTEIRO: cada minuto tem o seu efeito (e o seu som). 10 minutos = 10 atos.
+    // 0 derreter | 5 onda | 6 estatica | 4 espelho | 2 tunel | 3 matrix | 1 roda | 7 inversao | 10 mosaico | 8 tomada por X
+    static readonly int[] PLAN = { 0, 5, 6, 4, 2, 3, 1, 7, 10, 8 };
+    volatile int act = 0; volatile bool intro = true;
+    int transFrames = 0;                  // estouro de interferencia na troca de minuto
+    double finalProg = 0;                 // progresso do ultimo minuto (tela tomada por X)
+    Bitmap interfTile; TextureBrush interfBrush;   // textura de interferencia (rastros lisos)
+    readonly List<Point> mouseTrail = new List<Point>();
+    PointF lastCube; bool hasLastCube = false;
+    PointF[] mosOff; PointF[] mosTarget; int mosCols, mosRows; const int MosSize = 96;
 
     int cols; int[] my; int[] mspd;
     static readonly string GLYPHS = "01<>[]{}#@$%&XZ548AsH3ITWN*/\\|";
@@ -106,7 +116,7 @@ class PrankForm : Form
     PointF[] ico; PointF[] icoV; int[] icoT;
 
     readonly List<Flash> flashes = new List<Flash>();
-    static readonly string[] WORDS = { "MISANTROPIA", "548", "ZALEK", "ONIPRESENTE", "INSOMNIAC", "ZALEK548", "NAO DURMA",
+    static readonly string[] WORDS = { "MISANTROPIA", "548", "ZALEK", "ONIPRESENTE", "INSOMNIAC", "ZALEK548",
         "AsH3", "ACORDADO", "SEM SAIDA", "OMNIPRESENT", "VOCE VE?", "548548548", "INSONIA", "ELE ESTA AQUI" };
     Font[] flashFonts;
     static readonly Font fFace = new Font("Segoe UI", 100), fMsg = new Font("Segoe UI Semilight", 20), fPct = new Font("Segoe UI", 30, FontStyle.Bold), fSm = new Font("Segoe UI", 13);
@@ -136,9 +146,9 @@ class PrankForm : Form
     }
     protected override bool ShowWithoutActivation { get { return true; } }
 
-    public PrankForm(bool benchMode)
+    public PrankForm(bool benchMode, int startMin)
     {
-        bench = benchMode; if (bench) benchOffset = 450;
+        bench = benchMode; benchOffset = bench ? 450 : startMin * 60;
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         Bounds = Screen.PrimaryScreen.Bounds;
@@ -229,6 +239,32 @@ class PrankForm : Form
         return bmp;
     }
 
+    // textura de interferencia: faixas horizontais de estatica, linhas de cor e linhas escuras
+    Bitmap MakeInterference(int sz)
+    {
+        int[] px = new int[sz * sz];
+        for (int y = 0; y < sz; )
+        {
+            int h = rnd.Next(1, 5), mode = rnd.Next(10), a = 225;
+            Color hc = Hue(y * 2.8, 255);
+            for (int yy = y; yy < Math.Min(sz, y + h); yy++)
+                for (int x = 0; x < sz; x++)
+                {
+                    int r, g, b;
+                    if (mode < 5) { int v = rnd.Next(100) < 50 ? rnd.Next(0, 70) : rnd.Next(160, 256); r = g = b = v; }   // estatica
+                    else if (mode < 8) { r = hc.R; g = hc.G; b = hc.B; }                                                 // linha de cor
+                    else if (mode == 8) { r = g = b = 10; }                                                              // linha escura
+                    else { r = g = b = 245; }                                                                            // linha clara
+                    px[yy * sz + x] = (a << 24) | ((r * a / 255) << 16) | ((g * a / 255) << 8) | (b * a / 255);
+                }
+            y += h;
+        }
+        var bmp = NewP(sz, sz);
+        var d = bmp.LockBits(new Rectangle(0, 0, sz, sz), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+        Marshal.Copy(px, 0, d.Scan0, px.Length); bmp.UnlockBits(d);
+        return bmp;
+    }
+
     void BuildCaches()
     {
         glyph = new Bitmap[GLYPHS.Length, 4];
@@ -252,6 +288,9 @@ class PrankForm : Form
         }
         xBmp = new Bitmap[XS.Length];
         for (int i = 0; i < XS.Length; i++) xBmp[i] = MakeX3D(XS[i]);
+        interfTile = MakeInterference(256); interfBrush = new TextureBrush(interfTile);
+        mosCols = W / MosSize + 1; mosRows = H / MosSize + 1;
+        mosOff = new PointF[mosCols * mosRows]; mosTarget = new PointF[mosCols * mosRows];
         staticHard = new Bitmap[4]; staticSoft = new Bitmap[4];
         for (int i = 0; i < 4; i++) { staticHard[i] = MakeStatic(256, 240); staticSoft[i] = MakeStatic(256, 95); }
         flashFonts = new Font[] { new Font("Impact", 26), new Font("Impact", 40), new Font("Impact", 64), new Font("Impact", 96), new Font("Impact", 130), new Font("Consolas", 48, FontStyle.Bold) };
@@ -314,19 +353,20 @@ class PrankForm : Form
     // ================= AUDIO: bytebeat proprio de cada ato =================
     void AudioLoop()
     {
-        const int SR = 8000, SEG = SR;      // trechos de 1s: o som troca junto com o efeito
+        const int SR = 22050, SEG = SR;     // trechos de 1s: o som troca junto com o efeito
         long T = 0; var r = new Random(); double lp = 128; int lastKey = -99;
         while (running)
         {
             double t = intensity; bool bs = bsodOn; int a = act;
-            int key = bs ? -1 : a;
-            if (key != lastKey) { T = r.Next(0, 1 << 17); lastKey = key; }  // mudou o ato -> recomeca o padrao
-            double vol = bs ? 0.55 : (a == 0 ? 0.35 + 0.4 * t : 0.3 + 0.7 * t);
-            double cut = bs ? 0.6 : (a == 6 ? 0.75 : 0.3 + 0.55 * t);
+            int key = bs ? -1 : (intro ? -2 : a);
+            if (key != lastKey) { T = key == 8 ? 0 : r.Next(0, 1 << 19); lastKey = key; }  // mudou o ato -> recomeca o padrao
+            double vol = bs ? 0.55 : key == -2 ? 0.18 : key == 8 ? 0.95 : (a == 0 ? 0.35 + 0.4 * t : 0.3 + 0.7 * t);
+            double cut = bs ? 0.4 : key == 8 ? 0.55 : (a == 6 ? 0.5 : 0.18 + 0.35 * t);
+            double fp = finalProg;
             var data = new byte[SEG];
             for (int i = 0; i < SEG; i++, T++)
             {
-                double v = Beat(key, T, r) & 255;
+                double v = key == 8 ? Melody(T, SR, fp) : (Beat(key < -1 ? 0 : key, T * 8000 / SR, r) & 255);
                 lp += (v - lp) * cut;
                 data[i] = (byte)Math.Max(0, Math.Min(255, 128 + (lp - 128) * vol));
             }
@@ -351,10 +391,34 @@ class PrankForm : Form
             case 6:  { double gate = ((t >> 11) & 3) == 0 ? 0.35 : 1.0;                                         // estatica de TV
                        return (int)(128 + (r.Next(256) - 128) * gate * 0.85 + ((t >> 3) & 32) - 16); }
             case 7:  return (int)((t * 5 & t >> 7) | (t * 3 & t >> 10)) ^ (int)(t >> 6 & t >> 9);                // inversao
-            case 8:  return (int)(((t * (t >> 8 | t >> 9) & 46 & t >> 8) ^ (t & t >> 13 | t >> 6))              // spam de X: caos
-                                   + ((t >> 11 & 7) == 5 ? r.Next(90) : 0));
+            case 10: return (int)((t * 9 & t >> 4) | (t * 5 & t >> 7) | (t * 3 & t >> 10)) - 1;                 // mosaico
             default: return (int)((t & t >> 8) * (t >> 4 & 7));                                                 // ondas
         }
+    }
+
+    // som do final (tela tomada por X): arpejo melodico original, "entre o caotico e o lindo".
+    // Am - F - C - G em triangulo com eco, baixo pulsando e uma camada de bytebeat que cresce.
+    static readonly int[][] CHORDS = { new[] { 57, 60, 64, 69 }, new[] { 53, 57, 60, 65 }, new[] { 48, 52, 55, 60 }, new[] { 55, 59, 62, 67 } };
+    static readonly int[] ARP = { 0, 1, 2, 3, 2, 1, 0, 2, 1, 3, 2, 0, 3, 1, 2, 3 };
+    static double Tri(double x) { double ph = x - Math.Floor(x); return 1 - 4 * Math.Abs(ph - 0.5); }
+    static double NoteF(int n) { return 440.0 * Math.Pow(2, (n - 69) / 12.0); }
+    static int ArpNote(int step) { return CHORDS[(step / 16) % 4][ARP[step % 16]] + 12; }
+    static double Melody(long T, int sr, double prog)
+    {
+        double sec = (double)T / sr, stepLen = 0.115;
+        int step = (int)(sec / stepLen); double pos = sec - step * stepLen;
+        double mel = Tri(sec * NoteF(ArpNote(step))) * Math.Exp(-pos * 11);
+        double echo = 0;
+        if (step >= 3) { int ps = step - 3; echo = Tri(sec * NoteF(ArpNote(ps))) * Math.Exp(-(sec - ps * stepLen) * 4.5) * 0.4; }
+        int root = CHORDS[(step / 16) % 4][0] - 12;
+        double beatPos = sec % (stepLen * 4);
+        double bass = Tri(sec * NoteF(root)) * (1 - Math.Exp(-beatPos * 9)) * 0.8;
+        double pad = (Tri(sec * NoteF(CHORDS[(step / 16) % 4][1])) + Tri(sec * NoteF(CHORDS[(step / 16) % 4][2]) * 1.003)) * 0.12;
+        long tb = T * 8000 / sr;
+        double glitch = (((tb * ((tb >> 9 | tb >> 13) & 25 & tb >> 6)) & 255) / 255.0 - 0.5) * (0.06 + 0.22 * prog);
+        double sparkle = (step % 8 == 7) ? Tri(sec * NoteF(ArpNote(step) + 12)) * Math.Exp(-pos * 20) * 0.3 : 0;
+        double v = 0.42 * mel + echo * 0.5 + 0.3 * bass + pad + glitch + sparkle;
+        return 128 + 118 * Math.Max(-1, Math.Min(1, v));
     }
 
     static byte[] MakeWav(byte[] pcm, int sr)
@@ -384,19 +448,33 @@ class PrankForm : Form
         // por cima da barra de tarefas (as janelas de erro sao "donas" desta e vem junto)
         if (frame % 10 == 0) Native.SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x200);
 
-        if (!bench && frame % 2 == 0)
+        // rastro de interferencia do mouse (posicao real) + tremor
+        Native.POINT mp;
+        if (Native.GetCursorPos(out mp))
         {
-            Native.POINT p; if (Native.GetCursorPos(out p)) { int j = (int)(2 + 8 * t); Native.SetCursorPos(p.X + rnd.Next(-j, j + 1), p.Y + rnd.Next(-j, j + 1)); }
+            mouseTrail.Add(new Point(mp.X - Bounds.X, mp.Y - Bounds.Y));
+            if (mouseTrail.Count > 26) mouseTrail.RemoveAt(0);
+            if (!bench && frame % 2 == 0) { int j = (int)(2 + 8 * t); Native.SetCursorPos(mp.X + rnd.Next(-j, j + 1), mp.Y + rnd.Next(-j, j + 1)); }
         }
 
-        // ---- troca de ato (efeito + som mudam juntos, de forma drastica) ----
-        if (elapsed >= actEnd)
+        // os primeiros 10s: SO o rastro do mouse e o mouse tremendo
+        intro = !bench && elapsed < 10;
+        if (intro)
         {
-            int n;
-            do { n = t < 0.15 ? new[] { 0, 4, 5, 6 }[rnd.Next(4)] : 1 + rnd.Next(ACTS - 1); } while (n == act);
-            act = n; actEnd = elapsed + (bench ? 1.2 : 18 + rnd.Next(15));
-            if (n == 7 && invLevels == null) BuildInvLevels();
+            frameG.Clear(Color.Transparent); DrawMouseTrail(frameG, 0.2); Push();
+            return;
         }
+
+        // ---- roteiro: um efeito (e um som) diferente por minuto ----
+        int planIdx = bench ? (int)((elapsed - benchOffset) / 1.2) % PLAN.Length : Math.Min(PLAN.Length - 1, (int)(elapsed / 60));
+        if (PLAN[planIdx] != act)
+        {
+            act = PLAN[planIdx]; transFrames = 24;
+            if (act == 7 && invLevels == null) BuildInvLevels();
+            if (act == 10) for (int i = 0; i < mosOff.Length; i++) mosOff[i] = mosTarget[i] = PointF.Empty;
+        }
+        if (transFrames > 0) transFrames--;
+        finalProg = bench ? 1 : Math.Max(0, Math.Min(1, (elapsed - 540) / 60.0));
 
         meltGrow += 0.4 + 2.2 * t; double meltCap = H * 0.6; if (meltGrow > meltCap) meltGrow = meltCap;
 
@@ -409,7 +487,7 @@ class PrankForm : Form
         if (cubeCX > W - CubeHalf) { cubeCX = W - CubeHalf; cubeVX = -cubeVX; }
         if (cubeCY < CubeHalf) { cubeCY = CubeHalf; cubeVY = -cubeVY; }
         if (cubeCY > H - CubeHalf) { cubeCY = H - CubeHalf; cubeVY = -cubeVY; }
-        if (t > 0.2 && !bsodOn) CubeTrail((int)cubeCX, (int)cubeCY, t);
+        if (t > 0.2 && !bsodOn) CubeTrail(t); else hasLastCube = false;
 
         if (t > 0.4)
         {
@@ -435,7 +513,9 @@ class PrankForm : Form
             int cor = (int)(55 * t * t); if (cor > 0) DamageCorrodeRand(cor, t);
             int eat = (int)(50 * t * t); if (eat > 0) NoiseEat(eat);
             if (t > 0.05) DamageMeltDrip(1 + (int)(8 * t));
-            int ripEvery = act == 9 ? 3 : 30;
+            int ripEvery = act == 10 ? 8 : 30;
+            if (act == 8 && frame % 3 == 0)      // final: os X vao tomando a tela de verdade
+                for (int i = 0; i < 1 + (int)(4 * finalProg); i++) BlitX(damageG, XFor(16 + rnd.Next(30)), rnd.Next(W), rnd.Next(H));
             if (t > 0.15 && frame % ripEvery == 0) ripples.Add(new int[] { rnd.Next(W), rnd.Next(H), frame });
             while (ripples.Count > 0 && frame - ripples[0][2] > 50) ripples.RemoveAt(0);
 
@@ -454,6 +534,10 @@ class PrankForm : Form
                     var fl = new Flash { s = WORDS[rnd.Next(WORDS.Length)], f = rnd.Next(flashFonts.Length), life = rnd.Next(2, 6), c = Hue(rnd.Next(360), 235) };
                     fl.x = rnd.Next(-60, Math.Max(10, W - 300)); fl.y = rnd.Next(-20, Math.Max(10, H - 120));
                     flashes.Add(fl);
+                    // a palavra deixa marca: um "queimado" que escorre um pouco
+                    var font = flashFonts[fl.f];
+                    using (var m1 = new SolidBrush(Color.FromArgb(60, fl.c.R, fl.c.G, fl.c.B))) damageG.DrawString(fl.s, font, m1, fl.x, fl.y);
+                    using (var m2 = new SolidBrush(Color.FromArgb(26, fl.c.R, fl.c.G, fl.c.B))) { damageG.DrawString(fl.s, font, m2, fl.x, fl.y + 6); damageG.DrawString(fl.s, font, m2, fl.x + 2, fl.y + 14); }
                 }
             }
         }
@@ -527,37 +611,41 @@ class PrankForm : Form
         { int x = rnd.Next(W), y = rnd.Next(H); using (var b = new SolidBrush(Color.FromArgb(rnd.Next(45, 120), rnd.Next(256), rnd.Next(256), rnd.Next(256)))) damageG.FillRectangle(b, x, y, rnd.Next(2, 9), rnd.Next(2, 9)); }
     }
 
-    // rastro do cubo: estatica de TV, faixas "liquidas" pretas e rasgos de interferencia
-    void CubeTrail(int cx, int cy, double t)
+    // rastro do cubo: uma FAIXA continua e lisa de interferencia (textura fixa no mundo = sem emendas),
+    // com miolo de cores invertidas e um fio de cor que vai mudando
+    void CubeTrail(double t)
     {
-        int n = 2 + (int)(5 * t);
-        for (int i = 0; i < n; i++)
+        var cur = new PointF((float)cubeCX, (float)cubeCY);
+        if (hasLastCube)
         {
-            int x = cx + rnd.Next(-80, 80), y = cy + rnd.Next(-80, 80), tp = rnd.Next(4);
-            if (tp == 0)
-            {
-                var tb = new TextureBrush(staticHard[rnd.Next(4)]);
-                tb.TranslateTransform(rnd.Next(256), rnd.Next(256));
-                int w = rnd.Next(30, 110), h = rnd.Next(20, 80);
-                if (rnd.Next(2) == 0) damageG.FillEllipse(tb, x - w / 2, y - h / 2, w, h); else damageG.FillRectangle(tb, x - w / 2, y - h / 2, w, h);
-                tb.Dispose();
-            }
-            else if (tp == 1)
-            {
-                var pts = new PointF[5]; float px = x, py = y, ang = (float)(rnd.NextDouble() * Math.PI * 2);
-                for (int k = 0; k < 5; k++) { pts[k] = new PointF(px, py); ang += (float)(rnd.NextDouble() - 0.5) * 2.2f; px += (float)Math.Cos(ang) * 35; py += (float)Math.Sin(ang) * 35; }
-                bool white = rnd.Next(3) == 0;
-                using (var pen = new Pen(white ? Color.FromArgb(220, 235, 235, 235) : Color.FromArgb(230, 0, 0, 0), rnd.Next(4, 11)))
-                { pen.StartCap = pen.EndCap = LineCap.Round; damageG.DrawCurve(pen, pts, 0.7f); }
-            }
-            else if (tp == 2)
-            {
-                int h = rnd.Next(2, 9), w = rnd.Next(180, 420), off = rnd.Next(-50, 50), sx = Math.Max(0, Math.Min(W - w, x - w / 2)), sy = Math.Max(0, Math.Min(H - h, y));
-                damageG.DrawImage(rnd.Next(2) == 0 ? original : (Image)invFull, new Rectangle(sx + off, sy, w, h), sx, sy, w, h, GraphicsUnit.Pixel);
-            }
-            else using (var b = new SolidBrush(rnd.Next(2) == 0 ? Color.FromArgb(200, 255, 255, 255) : Hue(frame * 8 + x, 180)))
-                damageG.FillRectangle(b, x - 60, y, rnd.Next(80, 220), rnd.Next(1, 3));
+            float w = (float)(46 + 14 * Math.Sin(frame * 0.05) + 10 * t);
+            using (var p = new Pen(interfBrush, w)) { p.StartCap = p.EndCap = LineCap.Round; damageG.DrawLine(p, lastCube, cur); }
+            using (var p = new Pen(invBrush, w * 0.36f)) { p.StartCap = p.EndCap = LineCap.Round; damageG.DrawLine(p, lastCube, cur); }
+            using (var p = new Pen(Hue(frame * 3, 200), 3)) { p.StartCap = p.EndCap = LineCap.Round; damageG.DrawLine(p, lastCube, cur); }
         }
+        lastCube = cur; hasLastCube = true;
+    }
+
+    // rastro do mouse: faixa de interferencia que afina e some (nao fica marcada pra sempre)
+    void DrawMouseTrail(Graphics g, double t)
+    {
+        int n = mouseTrail.Count; if (n < 2) return;
+        for (int i = 1; i < n; i++)
+        {
+            Point a = mouseTrail[i - 1], b = mouseTrail[i];
+            float k = (float)i / n;
+            using (var p = new Pen(interfBrush, 3 + 34 * k)) { p.StartCap = p.EndCap = LineCap.Round; g.DrawLine(p, a, b); }
+            using (var p = new Pen(Hue(frame * 6 + i * 12, (int)(60 + 160 * k)), 1.5f + 2 * k)) { p.StartCap = p.EndCap = LineCap.Round; g.DrawLine(p, a, b); }
+        }
+        // rasgos horizontais na altura do mouse quando ele se mexe
+        Point last = mouseTrail[n - 1], prev = mouseTrail[Math.Max(0, n - 4)];
+        int dist = Math.Abs(last.X - prev.X) + Math.Abs(last.Y - prev.Y);
+        if (dist > 12)
+            for (int i = 0; i < 3; i++)
+            {
+                int h = rnd.Next(2, 7), y = Math.Max(0, Math.Min(H - h, last.Y + rnd.Next(-30, 30))), w = rnd.Next(120, 320), x = Math.Max(0, Math.Min(W - w, last.X - w / 2));
+                g.DrawImage(invFull, new Rectangle(x + rnd.Next(-30, 30), y, w, h), x, y, w, h, GraphicsUnit.Pixel);
+            }
     }
 
     // rastro do enxame: sempre deixa as cores invertidas por onde passa (+ um pouco de corrosao)
@@ -575,7 +663,8 @@ class PrankForm : Form
         DrawMeltGhost(frameG, t, 6 + 10 * t);
         frameG.DrawImageUnscaled(damage, 0, 0);
         DrawAct(frameG, t);
-        DrawInterference(frameG, t, act == 9);
+        DrawInterference(frameG, t, transFrames > 0);
+        DrawMouseTrail(frameG, t);
         if (t > 0.15) DrawRipples(frameG);
         if (t > 0.4) for (int i = 0; i < ico.Length; i++) frameG.DrawImageUnscaled(iconBmp[icoT[i]], (int)ico[i].X - 3, (int)ico[i].Y - 3);
         DrawFlashes(frameG);
@@ -595,9 +684,56 @@ class PrankForm : Form
             case 5: DrawWave(g, s); break;
             case 6: DrawStatic(g, s); break;
             case 7: DrawInvertPulse(g, s); break;
-            case 8: DrawXSpam(g, s); break;
-            case 9: break; // ondas: ripples + interferencia forte (no RenderFrame)
+            case 8: DrawTakeover(g, s); break;
+            case 10: DrawMosaic(g, s); break;
         }
+    }
+
+    // mosaico: a tela quebra em blocos que deslizam suavemente pra fora do lugar e voltam
+    void DrawMosaic(Graphics g, double s)
+    {
+        float maxOff = (float)(MosSize * (0.5 + 1.0 * s));
+        if (frame % 12 == 0)
+            for (int i = 0; i < mosTarget.Length; i++)
+                if (rnd.Next(100) < 30) mosTarget[i] = rnd.Next(4) == 0 ? PointF.Empty : new PointF((float)(rnd.NextDouble() * 2 - 1) * maxOff, (float)(rnd.NextDouble() * 2 - 1) * maxOff);
+        for (int by = 0; by < mosRows; by++)
+            for (int bx = 0; bx < mosCols; bx++)
+            {
+                int i = by * mosCols + bx;
+                mosOff[i].X += (mosTarget[i].X - mosOff[i].X) * 0.14f; mosOff[i].Y += (mosTarget[i].Y - mosOff[i].Y) * 0.14f;
+                int sx = bx * MosSize, sy = by * MosSize, w = Math.Min(MosSize, W - sx), h = Math.Min(MosSize, H - sy);
+                if (w <= 0 || h <= 0) continue;
+                int dx = sx + (int)mosOff[i].X, dy = sy + (int)mosOff[i].Y;
+                g.DrawImage((bx + by) % 5 == 0 ? (Image)inverted : ghost, new Rectangle(dx, dy, w, h), sx, sy, w, h, GraphicsUnit.Pixel);
+                if (Math.Abs(mosOff[i].X) + Math.Abs(mosOff[i].Y) > 8)
+                    using (var p = new Pen(Hue(frame * 4 + (bx + by) * 25, 150), 2)) g.DrawRectangle(p, dx, dy, w, h);
+            }
+    }
+
+    // final: a tela vai sendo tomada por X numa malha que ondula e pulsa a partir do centro
+    void DrawTakeover(Graphics g, double s)
+    {
+        float cx = W / 2f, cy = H / 2f, sp = 46;
+        double fill = 0.12 + 0.88 * finalProg;
+        int gc = (int)(W / sp) + 2, gr = (int)(H / sp) + 2;
+        for (int j = 0; j < gr; j++)
+            for (int i = 0; i < gc; i++)
+            {
+                double hsh = (((i * 73856093) ^ (j * 19349663)) & 1023) / 1023.0;
+                if (hsh > fill) continue;
+                float x = i * sp + (float)(16 * Math.Sin(j * 0.45 + frame * 0.08)), y = j * sp + (float)(16 * Math.Cos(i * 0.4 + frame * 0.07));
+                double d = Math.Sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy));
+                float size = 14 + 22 * (float)((Math.Sin(d * 0.018 - frame * 0.16) + 1) / 2);
+                BlitX(g, XFor(size), x, y);
+            }
+        // aneis de cor suaves saindo do centro
+        float maxR = (float)Math.Sqrt(W * W + H * H) / 2;
+        for (int k = 0; k < 5; k++)
+        {
+            float r = (frame * 6 + k * maxR / 5) % maxR;
+            using (var p = new Pen(Hue(r * 0.4 + frame * 3, 90), 6)) g.DrawEllipse(p, cx - r, cy - r, r * 2, r * 2);
+        }
+        DrawXSpam(g, s * (0.4 + 0.6 * finalProg));
     }
 
     void DrawMeltGhost(Graphics g, double t, double amp)
