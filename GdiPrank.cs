@@ -39,6 +39,21 @@ static class Native
     public const int EX_LAYERED = 0x80000, EX_TRANSPARENT = 0x20, EX_NOACTIVATE = 0x08000000, EX_TOOLWINDOW = 0x80, EX_TOPMOST = 0x8;
 }
 
+// audio direto no waveOut (winmm): fila de buffers tocando sem parar
+static class Wave
+{
+    [StructLayout(LayoutKind.Sequential, Pack = 2)]
+    public struct WAVEFORMATEX { public short wFormatTag, nChannels; public int nSamplesPerSec, nAvgBytesPerSec; public short nBlockAlign, wBitsPerSample, cbSize; }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct WAVEHDR { public IntPtr lpData; public int dwBufferLength, dwBytesRecorded; public IntPtr dwUser; public int dwFlags, dwLoops; public IntPtr lpNext, reserved; }
+    [DllImport("winmm.dll")] public static extern int waveOutOpen(out IntPtr h, int dev, ref WAVEFORMATEX fmt, IntPtr cb, IntPtr inst, int flags);
+    [DllImport("winmm.dll")] public static extern int waveOutPrepareHeader(IntPtr h, IntPtr hdr, int size);
+    [DllImport("winmm.dll")] public static extern int waveOutUnprepareHeader(IntPtr h, IntPtr hdr, int size);
+    [DllImport("winmm.dll")] public static extern int waveOutWrite(IntPtr h, IntPtr hdr, int size);
+    [DllImport("winmm.dll")] public static extern int waveOutReset(IntPtr h);
+    [DllImport("winmm.dll")] public static extern int waveOutClose(IntPtr h);
+}
+
 class GdiPrank
 {
     [STAThread]
@@ -138,7 +153,7 @@ class PrankForm : Form
         "Fechar esta janela nao vai ajudar.",
         "STOP: C0000221\nImagem corrompida." };
 
-    SoundPlayer curPlayer; readonly object sndLock = new object();
+    IntPtr hWave; readonly object sndLock = new object();
 
     protected override CreateParams CreateParams
     {
@@ -209,7 +224,7 @@ class PrankForm : Form
     void StopAll()
     {
         running = false; timer.Stop();
-        lock (sndLock) { if (curPlayer != null) try { curPlayer.Stop(); } catch { } }
+        lock (sndLock) { if (hWave != IntPtr.Zero) try { Wave.waveOutReset(hWave); } catch { } }
     }
 
     protected override void OnShown(EventArgs e) { base.OnShown(e); Push(); }
@@ -367,28 +382,66 @@ class PrankForm : Form
     }
 
     // ================= AUDIO: bytebeat proprio de cada ato =================
+    // streaming continuo: 4 buffers de 0,1s sempre na fila do waveOut, um e reabastecido enquanto
+    // os outros tocam -> nunca tem silencio entre os trechos (antes era um SoundPlayer por segundo,
+    // e o tempo de gerar/abrir o proximo deixava um buraco de ~0,5s)
+    const int SR = 22050, CHUNK = SR / 10, NBUF = 4;
+    long sT = 0; double sLp = 128, sVol = 0.2; int sLastKey = -99; readonly Random sRnd = new Random();
+
+    void FillAudio(byte[] data)
+    {
+        double t = intensity; bool bs = bsodOn; int a = act;
+        int key = bs ? -1 : (intro ? -2 : a);
+        if (key != sLastKey) { sT = key == 8 ? 0 : sRnd.Next(0, 1 << 19); sLastKey = key; }  // mudou o ato -> recomeca o padrao
+        double vol = bs ? 0.55 : key == -2 ? 0.18 : key == 8 ? 0.95 : (a == 0 ? 0.35 + 0.4 * t : 0.3 + 0.7 * t);
+        double cut = bs ? 0.4 : key == 8 ? 0.55 : (a == 6 ? 0.5 : 0.18 + 0.35 * t);
+        double fp = finalProg;
+        for (int i = 0; i < data.Length; i++, sT++)
+        {
+            double v = key == 8 ? Melody(sT, SR, fp) : (Beat(key < -1 ? 0 : key, sT * 8000 / SR, sRnd) & 255);
+            sLp += (v - sLp) * cut;
+            sVol += (vol - sVol) * 0.002;                 // volume desliza, sem estalo na troca
+            data[i] = (byte)Math.Max(0, Math.Min(255, 128 + (sLp - 128) * sVol));
+        }
+    }
+
     void AudioLoop()
     {
-        const int SR = 22050, SEG = SR;     // trechos de 1s: o som troca junto com o efeito
-        long T = 0; var r = new Random(); double lp = 128; int lastKey = -99;
-        while (running)
+        var fmt = new Wave.WAVEFORMATEX { wFormatTag = 1, nChannels = 1, nSamplesPerSec = SR, nAvgBytesPerSec = SR, nBlockAlign = 1, wBitsPerSample = 8 };
+        IntPtr h;
+        if (Wave.waveOutOpen(out h, -1, ref fmt, IntPtr.Zero, IntPtr.Zero, 0) != 0) return;
+        lock (sndLock) hWave = h;
+        int hdrSize = Marshal.SizeOf(typeof(Wave.WAVEHDR));
+        int flagsOff = (int)Marshal.OffsetOf(typeof(Wave.WAVEHDR), "dwFlags");
+        var hdrs = new IntPtr[NBUF]; var bufs = new IntPtr[NBUF]; var data = new byte[CHUNK];
+        try
         {
-            double t = intensity; bool bs = bsodOn; int a = act;
-            int key = bs ? -1 : (intro ? -2 : a);
-            if (key != lastKey) { T = key == 8 ? 0 : r.Next(0, 1 << 19); lastKey = key; }  // mudou o ato -> recomeca o padrao
-            double vol = bs ? 0.55 : key == -2 ? 0.18 : key == 8 ? 0.95 : (a == 0 ? 0.35 + 0.4 * t : 0.3 + 0.7 * t);
-            double cut = bs ? 0.4 : key == 8 ? 0.55 : (a == 6 ? 0.5 : 0.18 + 0.35 * t);
-            double fp = finalProg;
-            var data = new byte[SEG];
-            for (int i = 0; i < SEG; i++, T++)
+            for (int i = 0; i < NBUF; i++)
             {
-                double v = key == 8 ? Melody(T, SR, fp) : (Beat(key < -1 ? 0 : key, T * 8000 / SR, r) & 255);
-                lp += (v - lp) * cut;
-                data[i] = (byte)Math.Max(0, Math.Min(255, 128 + (lp - 128) * vol));
+                bufs[i] = Marshal.AllocHGlobal(CHUNK); hdrs[i] = Marshal.AllocHGlobal(hdrSize);
+                FillAudio(data); Marshal.Copy(data, 0, bufs[i], CHUNK);
+                Marshal.StructureToPtr(new Wave.WAVEHDR { lpData = bufs[i], dwBufferLength = CHUNK }, hdrs[i], false);
+                Wave.waveOutPrepareHeader(h, hdrs[i], hdrSize); Wave.waveOutWrite(h, hdrs[i], hdrSize);
             }
-            var p = new SoundPlayer(new MemoryStream(MakeWav(data, SR)));
-            lock (sndLock) { if (!running) break; curPlayer = p; }
-            try { p.PlaySync(); } catch { Thread.Sleep(200); }
+            int idx = 0;
+            while (running)
+            {
+                if ((Marshal.ReadInt32(hdrs[idx], flagsOff) & 1) == 0) { Thread.Sleep(5); continue; }   // WHDR_DONE
+                Wave.waveOutUnprepareHeader(h, hdrs[idx], hdrSize);
+                FillAudio(data); Marshal.Copy(data, 0, bufs[idx], CHUNK);
+                Marshal.StructureToPtr(new Wave.WAVEHDR { lpData = bufs[idx], dwBufferLength = CHUNK }, hdrs[idx], false);
+                Wave.waveOutPrepareHeader(h, hdrs[idx], hdrSize);
+                if (!running) break;
+                Wave.waveOutWrite(h, hdrs[idx], hdrSize);
+                idx = (idx + 1) % NBUF;
+            }
+        }
+        finally
+        {
+            lock (sndLock) { Wave.waveOutReset(h); hWave = IntPtr.Zero; }
+            for (int i = 0; i < NBUF; i++) if (hdrs[i] != IntPtr.Zero) Wave.waveOutUnprepareHeader(h, hdrs[i], hdrSize);
+            Wave.waveOutClose(h);
+            for (int i = 0; i < NBUF; i++) { if (hdrs[i] != IntPtr.Zero) Marshal.FreeHGlobal(hdrs[i]); if (bufs[i] != IntPtr.Zero) Marshal.FreeHGlobal(bufs[i]); }
         }
     }
 
