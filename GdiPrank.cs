@@ -977,7 +977,7 @@ class PrankForm : Form
         {
             PointF a = pts[i], b = pts[(i + 2) % 5];
             float dx = b.X - a.X, dy = b.Y - a.Y, L = (float)Math.Sqrt(dx * dx + dy * dy);
-            int n = (int)(L / 34);
+            int n = (int)(L / 15);                             // bem mais denso: a linha fica cheia de alertas
             float run = (frame % 20) / 20f;                    // alertas deslizando ao longo da linha
             for (int k = 0; k < n; k++)
             {
@@ -1671,8 +1671,15 @@ class PrankForm : Form
             p2[i] = new PointF((float)(cubeCX + p[0] / w4 / zz * scale * 4), (float)(cubeCY + p[1] / w4 / zz * scale * 4));
             depth[i] = (float)(1.0 / (w4 * zz));
         }
-        int edge = 0;
-        for (int i = 0; i < 16; i++) for (int j = i + 1; j < 16; j++) if (Diff(v4[i], v4[j]) == 1) { using (var pen = new Pen(Hue(frame * 6 + edge * 18, 235), 2.5f)) g.DrawLine(pen, p2[i], p2[j]); edge++; }
+        // arestas feitas de X: uma fileira de X enfileirados liga cada par de vertices
+        for (int i = 0; i < 16; i++) for (int j = i + 1; j < 16; j++) if (Diff(v4[i], v4[j]) == 1)
+        {
+            PointF A = p2[i], B = p2[j];
+            float ex = B.X - A.X, ey = B.Y - A.Y, len = (float)Math.Sqrt(ex * ex + ey * ey);
+            int steps = Math.Max(1, (int)(len / 11));
+            var xb = XFor(13);
+            for (int k = 1; k < steps; k++) { float f = (float)k / steps; BlitX(g, xb, A.X + ex * f, A.Y + ey * f); }
+        }
         var order = new int[16]; for (int i = 0; i < 16; i++) order[i] = i;
         Array.Sort((float[])depth.Clone(), order);                // longe primeiro, perto por cima
         foreach (int i in order) BlitX(g, XFor(Math.Max(12, Math.Min(40, 24 * depth[i] / 0.18f))), p2[i].X, p2[i].Y);
