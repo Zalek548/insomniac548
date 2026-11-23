@@ -701,7 +701,7 @@ class PrankForm : Form
     // rastro do cubo: cada trecho NASCE FINO e vai ENGORDANDO com o tempo, entao a ponta mais antiga
     // e sempre a mais grossa e a que acabou de sair do cubo e a mais fina.
     // Faixa continua de interferencia (textura fixa no mundo = sem emendas) com miolo invertido.
-    const float TrailW0 = 3f, TrailGrow = 0.3f, TrailMaxW = 120f;   // largura: 3px -> +9px/s -> ~93px aos 10s
+    const float TrailW0 = 3f, TrailGrow = 1.1f, TrailMaxW = 260f;   // espalha bem mais rapido e bem mais largo
     readonly List<float[]> cubeSegs = new List<float[]>();          // x1,y1,x2,y2,frameNascimento,hue
 
     void CubeTrail(double t)
@@ -715,11 +715,10 @@ class PrankForm : Form
     }
     float SegW(float[] s) { return TrailW0 + (frame - s[4]) * TrailGrow; }
 
-    // vermelho = interferencia, verde = miolo invertido (lidos por pixel em ApplyTrailMask)
+    // tudo vermelho = interferencia solida (sem miolo): fica na mascara e NAO apaga com o tempo
     void BakeSeg(float[] s)
     {
         using (var p = new Pen(Color.FromArgb(255, 255, 0, 0), TrailMaxW)) { p.StartCap = p.EndCap = LineCap.Round; maskG.DrawLine(p, s[0], s[1], s[2], s[3]); }
-        using (var p = new Pen(Color.FromArgb(255, 0, 255, 0), TrailMaxW * 0.36f)) { p.StartCap = p.EndCap = LineCap.Round; maskG.DrawLine(p, s[0], s[1], s[2], s[3]); }
         int r = (int)TrailMaxW / 2 + 2;
         maskMinY = Math.Max(0, Math.Min(maskMinY, (int)Math.Min(s[1], s[3]) - r));
         maskMaxY = Math.Min(H - 1, Math.Max(maskMaxY, (int)Math.Max(s[1], s[3]) + r));
@@ -754,9 +753,8 @@ class PrankForm : Form
                     int ty = ((y - scrollY) & 255) << 8, sh = rowShift[y], row = y * W;
                     for (int x = 0; x < W; x++)
                     {
-                        int mv = m[row + x]; if (mv == 0) continue;
-                        if ((mv & 0xFF00) != 0) f[row + x] = unchecked((int)0xFF000000) | (~op[row + x] & 0xFFFFFF);
-                        else f[row + x] = tp[ty + ((x + sh) & 255)];
+                        if (m[row + x] == 0) continue;
+                        f[row + x] = tp[ty + ((x + sh) & 255)];       // interferencia solida (sem miolo colorido)
                     }
                 }
         }
@@ -782,11 +780,10 @@ class PrankForm : Form
             }
             if (i == startI) { i++; continue; }
             var mid = cubeSegs[(startI + i - 1) / 2];
-            float w = Math.Min(TrailMaxW, SegW(mid));
+            float w = SegW(mid);                       // sem teto: cresce o quanto for
             var arr = pts.ToArray();
+            // interferencia solida de ponta a ponta, sem miolo invertido nem linha colorida no meio
             using (var p = new Pen(interfBrush, w)) { p.LineJoin = LineJoin.Round; p.StartCap = p.EndCap = LineCap.Round; g.DrawLines(p, arr); }
-            if (w > 8) using (var p = new Pen(invBrush, w * 0.36f)) { p.LineJoin = LineJoin.Round; p.StartCap = p.EndCap = LineCap.Round; g.DrawLines(p, arr); }
-            using (var p = new Pen(Hue(mid[5], 200), Math.Min(3f, w * 0.5f))) { p.LineJoin = LineJoin.Round; g.DrawLines(p, arr); }
         }
     }
 
@@ -834,10 +831,10 @@ class PrankForm : Form
         DrawMeltGhost(frameG, t, 6 + 10 * t);
         frameG.DrawImageUnscaled(damage, 0, 0);
         AnimateInterference();
-        ApplyTrailMask();
-        DrawCubeTrail(frameG);
         DrawAct(frameG, t);
         DrawInterference(frameG, t, transFrames > 0);
+        ApplyTrailMask();                              // rastro por cima dos efeitos: nao fica escondido (nao "apaga")
+        DrawCubeTrail(frameG);
         DrawMouseTrail(frameG, t);
         if (t > 0.15) DrawRipples(frameG);
         if (t > 0.4) for (int i = 0; i < ico.Length; i++) frameG.DrawImageUnscaled(iconBmp[icoT[i]], (int)ico[i].X - 3, (int)ico[i].Y - 3);
