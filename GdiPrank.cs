@@ -573,7 +573,7 @@ class PrankForm : Form
         if (cubeCX > W - CubeHalf) { cubeCX = W - CubeHalf; cubeVX = -cubeVX; }
         if (cubeCY < CubeHalf) { cubeCY = CubeHalf; cubeVY = -cubeVY; }
         if (cubeCY > H - CubeHalf) { cubeCY = H - CubeHalf; cubeVY = -cubeVY; }
-        if (t > 0.2 && !bsodOn) CubeTrail(t); else hasLastCube = false;
+        if (CubeVisible() && !bsodOn) CubeTrail(t); else { hasLastCube = false; ClearTrail(); }
 
         if (t > 0.4)
         {
@@ -844,15 +844,30 @@ class PrankForm : Form
         else if (Num548Visible()) Draw548(frameG, false);
         if (!Num548Visible()) n548Start = -1;
         if (t > 0.4) DrawSwarm(frameG);
-        if (t > 0.2) DrawXCube(frameG);
+        if (CubeVisible()) DrawXCube(frameG);
+    }
+
+    // ---------- cubo 4D: tem partes proprias (minutos 4 e 8), nao fica ativo o tempo todo ----------
+    bool CubeVisible()
+    {
+        if (bench) return true;
+        int m = (int)(elapsedNow / 60); double s = elapsedNow % 60;
+        return (m == 4 || m == 8) && s >= 15 && s < 45;
+    }
+    // quando o cubo nao esta ativo (foi "removido"), o rastro some junto
+    void ClearTrail()
+    {
+        if (cubeSegs.Count == 0 && maskMaxY < 0) return;
+        cubeSegs.Clear(); maskG.Clear(Color.Transparent);
+        maskMinY = int.MaxValue; maskMaxY = -1;
     }
 
     // ---------- engrenagem de interferencia com sorriso parado no meio ----------
-    // aparece nos minutos 2, 4, 6 e 8 (do segundo 15 ao 45); nos minutos da cruz ela nao aparece
+    // aparece nos minutos 2 e 6 (do segundo 15 ao 45); minutos 4 e 8 agora sao do cubo 4D
     bool GearVisible()
     {
         int m = (int)(elapsedNow / 60); double s = elapsedNow % 60;
-        return (m == 2 || m == 4 || m == 6 || m == 8) && s >= 15 && s < 45;
+        return (m == 2 || m == 6) && s >= 15 && s < 45;
     }
 
     void DrawGear(Graphics g)
@@ -1070,20 +1085,45 @@ class PrankForm : Form
         }
     }
 
-    Pen[] tinyPens;
-    void EnsureTinyPens()
+    Bitmap[] x548, w548; const int N548Hues = 24;
+    void Ensure548Icons()
     {
-        if (tinyPens != null) return;
-        tinyPens = new Pen[36];
-        for (int i = 0; i < tinyPens.Length; i++)
-        { var p = new Pen(Hue(i * 360.0 / tinyPens.Length, 240), 1.8f); p.StartCap = p.EndCap = LineCap.Round; tinyPens[i] = p; }
+        if (x548 != null) return;
+        var baseX = MakeX3D(6);                               // icone X 3D bem pequeno
+        var baseW = NewP(16, 16);
+        using (var g = Graphics.FromImage(baseW)) { g.SmoothingMode = SmoothingMode.AntiAlias; WinIcons.Draw(g, WinIcons.Warning, 1, 1, 13); }
+        x548 = new Bitmap[N548Hues]; w548 = new Bitmap[N548Hues];
+        for (int i = 0; i < N548Hues; i++)
+        {
+            Color c = Hue(i * 360.0 / N548Hues, 255);
+            x548[i] = Recolor(baseX, c); w548[i] = Recolor(baseW, c);
+        }
+        baseX.Dispose(); baseW.Dispose();
     }
 
-    // enche um quadrado de lado 'size' com simbolos minusculos; a cor de cada um muda sozinha (aleatoria)
+    // recolore um icone mantendo o brilho/sombra (silhueta colorida), em PArgb
+    static Bitmap Recolor(Bitmap src, Color c)
+    {
+        int w = src.Width, h = src.Height; var px = new int[w * h];
+        var sd = src.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+        Marshal.Copy(sd.Scan0, px, 0, px.Length); src.UnlockBits(sd);
+        for (int i = 0; i < px.Length; i++)
+        {
+            int p = px[i], a = (p >> 24) & 255; if (a == 0) continue;
+            int lum = (((p >> 16) & 255) * 3 + ((p >> 8) & 255) * 6 + (p & 255)) / 10;   // premultiplicado (0..a)
+            px[i] = (a << 24) | ((c.R * lum / 255) << 16) | ((c.G * lum / 255) << 8) | (c.B * lum / 255);
+        }
+        var dst = NewP(w, h);
+        var dd = dst.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+        Marshal.Copy(px, 0, dd.Scan0, px.Length); dst.UnlockBits(dd);
+        return dst;
+    }
+
+    // enche um quadrado de lado 'size' com ICONES X e ! minusculos; cada um pisca uma cor aleatoria
     void DrawTinyCluster(Graphics g, float cx, float cy, float size, int seed)
     {
-        EnsureTinyPens();
-        int gx = 4, gy = 5; float sx = size / gx, sy = size / gy, s = Math.Min(sx, sy) * 0.42f;
+        Ensure548Icons();
+        int gx = 4, gy = 5; float sx = size / gx, sy = size / gy;
         int bucket = frame / 3;                               // troca de cor a cada ~0,1s
         for (int iy = 0; iy < gy; iy++)
             for (int ix = 0; ix < gx; ix++)
@@ -1091,17 +1131,8 @@ class PrankForm : Form
                 int hh = ((seed * 131 + ix) * 92821) ^ (iy * 68917);
                 float x = cx + (ix - (gx - 1) / 2f) * sx, y = cy + (iy - (gy - 1) / 2f) * sy;
                 uint rndc = (uint)(hh * 2246822519u) ^ (uint)(bucket * 3266489917u) ^ (uint)(ix * 40503 + iy * 12345);
-                var pen = tinyPens[rndc % (uint)tinyPens.Length];
-                if ((hh & 1) == 0)                            // x minusculo
-                {
-                    g.DrawLine(pen, x - s, y - s, x + s, y + s);
-                    g.DrawLine(pen, x - s, y + s, x + s, y - s);
-                }
-                else                                          // ! minusculo
-                {
-                    g.DrawLine(pen, x, y - s, x, y + s * 0.35f);
-                    g.DrawLine(pen, x, y + s * 0.75f, x, y + s);
-                }
+                var b = ((hh & 1) == 0) ? x548[(int)(rndc % N548Hues)] : w548[(int)(rndc % N548Hues)];
+                g.DrawImageUnscaled(b, (int)x - b.Width / 2, (int)y - b.Height / 2);
             }
     }
 
