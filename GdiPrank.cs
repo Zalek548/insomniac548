@@ -1063,16 +1063,49 @@ class PrankForm : Form
                     float sx = W / 2f + (float)Math.Cos(ang) * rad, sy = H / 2f + (float)Math.Sin(ang) * rad;
                     float px = sx + (tx - sx) * ease, py = sy + (ty - sy) * ease;
 
-                    // ja encaixada: treme de leve e pulsa
+                    // ja encaixada: treme de leve
                     if (form >= 1) { px += (float)(Math.Sin(frame * 0.3 + h) * 1.5); py += (float)(Math.Cos(frame * 0.27 + h) * 1.5); }
-                    float pulse = 1 + 0.12f * (float)Math.Sin(frame * 0.18 + h);
-                    float size = cell * 1.08f * pulse * (0.3f + 0.7f * ease);
+                    float pulse = 1 + 0.10f * (float)Math.Sin(frame * 0.18 + h);
 
-                    // alterna ! e X pra "548" ser feito dos dois
-                    if (((d + row + col) & 1) == 0) BlitWarn(g, size, px, py);
-                    else BlitX(g, XFor(size), px, py);
+                    // cada celula e um punhado de simbolos minusculos (x e !) piscando cores aleatorias
+                    DrawTinyCluster(g, px, py, cell * pulse * (0.35f + 0.65f * ease), h);
                 }
         }
+    }
+
+    Pen[] tinyPens;
+    void EnsureTinyPens()
+    {
+        if (tinyPens != null) return;
+        tinyPens = new Pen[36];
+        for (int i = 0; i < tinyPens.Length; i++)
+        { var p = new Pen(Hue(i * 360.0 / tinyPens.Length, 240), 1.8f); p.StartCap = p.EndCap = LineCap.Round; tinyPens[i] = p; }
+    }
+
+    // enche um quadrado de lado 'size' com simbolos minusculos; a cor de cada um muda sozinha (aleatoria)
+    void DrawTinyCluster(Graphics g, float cx, float cy, float size, int seed)
+    {
+        EnsureTinyPens();
+        int gx = 4, gy = 5; float sx = size / gx, sy = size / gy, s = Math.Min(sx, sy) * 0.42f;
+        int bucket = frame / 3;                               // troca de cor a cada ~0,1s
+        for (int iy = 0; iy < gy; iy++)
+            for (int ix = 0; ix < gx; ix++)
+            {
+                int hh = ((seed * 131 + ix) * 92821) ^ (iy * 68917);
+                float x = cx + (ix - (gx - 1) / 2f) * sx, y = cy + (iy - (gy - 1) / 2f) * sy;
+                uint rndc = (uint)(hh * 2246822519u) ^ (uint)(bucket * 3266489917u) ^ (uint)(ix * 40503 + iy * 12345);
+                var pen = tinyPens[rndc % (uint)tinyPens.Length];
+                if ((hh & 1) == 0)                            // x minusculo
+                {
+                    g.DrawLine(pen, x - s, y - s, x + s, y + s);
+                    g.DrawLine(pen, x - s, y + s, x + s, y - s);
+                }
+                else                                          // ! minusculo
+                {
+                    g.DrawLine(pen, x, y - s, x, y + s * 0.35f);
+                    g.DrawLine(pen, x, y + s * 0.75f, x, y + s);
+                }
+            }
     }
 
     void SigilX(Graphics g, float x, float y, float cx, float cy)
