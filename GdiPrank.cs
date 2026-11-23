@@ -62,9 +62,11 @@ class GdiPrank
         try { Native.SetProcessDPIAware(); } catch { }
         Application.EnableVisualStyles();
         bool bench = args.Length > 0 && args[0] == "--bench";
+        bool parts = Array.IndexOf(args, "--parts") >= 0;   // preview so do cubo 4D + cruz/pentagrama
+        bool pnum = Array.IndexOf(args, "--548") >= 0;       // preview so do 548
         int startMin = 0;   // "--min=9" comeca direto no minuto 9 (pra testar o final)
-        if (args.Length > 0 && args[0].StartsWith("--min=")) int.TryParse(args[0].Substring(6), out startMin);
-        Application.Run(new PrankForm(bench, Math.Max(0, Math.Min(9, startMin))));
+        foreach (var ar in args) if (ar.StartsWith("--min=")) int.TryParse(ar.Substring(6), out startMin);
+        Application.Run(new PrankForm(bench, Math.Max(0, Math.Min(9, startMin)), parts, pnum));
     }
 }
 
@@ -166,9 +168,10 @@ class PrankForm : Form
     }
     protected override bool ShowWithoutActivation { get { return true; } }
 
-    public PrankForm(bool benchMode, int startMin)
+    readonly bool partsOnly, partsNum;
+    public PrankForm(bool benchMode, int startMin, bool parts = false, bool pnum = false)
     {
-        bench = benchMode; benchOffset = bench ? 450 : startMin * 60;
+        bench = benchMode; partsOnly = parts; partsNum = pnum; benchOffset = bench ? 450 : startMin * 60;
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         Bounds = Screen.PrimaryScreen.Bounds;
@@ -533,11 +536,11 @@ class PrankForm : Form
         {
             mouseTrail.Add(new Point(mp.X - Bounds.X, mp.Y - Bounds.Y));
             if (mouseTrail.Count > 26) mouseTrail.RemoveAt(0);
-            if (!bench && frame % 2 == 0) { int j = (int)(2 + 8 * t); Native.SetCursorPos(mp.X + rnd.Next(-j, j + 1), mp.Y + rnd.Next(-j, j + 1)); }
+            if (!bench && !partsOnly && frame % 2 == 0) { int j = (int)(2 + 8 * t); Native.SetCursorPos(mp.X + rnd.Next(-j, j + 1), mp.Y + rnd.Next(-j, j + 1)); }
         }
 
         // os primeiros 10s: SO o rastro do mouse e o mouse tremendo
-        intro = !bench && elapsed < 10;
+        intro = !bench && !partsOnly && elapsed < 10;
         if (intro)
         {
             frameG.Clear(Color.Transparent); AnimateInterference(); DrawMouseTrail(frameG, 0.2); Push();
@@ -820,6 +823,13 @@ class PrankForm : Form
     void RenderFrame(double t)
     {
         frameG.Clear(Color.Transparent);
+        if (partsOnly || partsNum)                  // preview num fundo escuro
+        {
+            using (var b = new SolidBrush(Color.FromArgb(240, 6, 0, 10))) frameG.FillRectangle(b, 0, 0, W, H);
+            if (partsNum) Draw548(frameG, true);
+            else { DrawSigil(frameG); DrawXCube(frameG); }
+            return;
+        }
         if (bsodOn) { DrawBsodCorrupt(frameG); return; }
         DrawMeltGhost(frameG, t, 6 + 10 * t);
         frameG.DrawImageUnscaled(damage, 0, 0);
@@ -834,6 +844,8 @@ class PrankForm : Form
         DrawFlashes(frameG);
         if (SigilVisible()) DrawSigil(frameG);
         else if (GearVisible()) DrawGear(frameG);
+        else if (Num548Visible()) Draw548(frameG, false);
+        if (!Num548Visible()) n548Start = -1;
         if (t > 0.4) DrawSwarm(frameG);
         if (t > 0.2) DrawXCube(frameG);
     }
@@ -913,9 +925,11 @@ class PrankForm : Form
     void DrawSigil(Graphics g)
     {
         float cx = W / 2f, sp = 36;                          // maior que antes
-        float top = -H * 0.01f, bottom = H * 1.01f, len = bottom - top;
+        // a cruz flutua: nao toca mais as bordas e baloteia de leve pra cima e pra baixo
+        float bob = (float)(Math.Sin(frame * 0.035) * (H * 0.016));
+        float top = H * 0.07f + bob, bottom = H * 0.93f + bob, len = bottom - top;
         // proporcao de cruz latina: braco curto e alto, haste de baixo bem mais longa
-        float armY = H * 0.33f, armHalf = H * 0.36f;   // braco = ~70% da altura da haste (passa do pentagrama)
+        float armY = top + len * 0.30f, armHalf = len * 0.42f;   // braco passa do pentagrama, sem tocar as laterais
         float bw = sp * 3;                                   // 3 X de largura
         var vRect = new RectangleF(cx - bw / 2 - 4, top - sp / 2, bw + 8, len + sp);
         var hRect = new RectangleF(cx - armHalf - sp / 2, armY - bw / 2 - 4, armHalf * 2 + sp, bw + 8);
@@ -986,12 +1000,78 @@ class PrankForm : Form
                 BlitWarn(g, 26 + (float)(8 * puls), px, py);
             }
         }
-        // anel de alertas em volta, girando no sentido contrario
-        int ring = 22;
+        // circulo de alertas em volta, girando no sentido contrario: bem cheio (anel duplo)
+        float rr = R + 30;
+        int ring = Math.Max(24, (int)(2 * Math.PI * rr / 18));
         for (int k = 0; k < ring; k++)
         {
             double a = -frame * 0.02 + k * 2 * Math.PI / ring;
-            BlitWarn(g, 22 + (float)(6 * Math.Sin(frame * 0.2 + k)), cx + (float)Math.Cos(a) * (R + 28), armY + (float)Math.Sin(a) * (R + 28));
+            float pul = (float)(6 * Math.Sin(frame * 0.2 + k));
+            BlitWarn(g, 24 + pul, cx + (float)Math.Cos(a) * rr, armY + (float)Math.Sin(a) * rr);
+            BlitWarn(g, 20 + pul, cx + (float)Math.Cos(a + 0.09) * (rr - 22), armY + (float)Math.Sin(a + 0.09) * (rr - 22));
+        }
+    }
+
+    // ---------- "548" gigante de ! e X se formando no centro (dura ~30s) ----------
+    // matriz 5 colunas x 7 linhas de cada digito
+    static readonly string[] D5 = { "11111", "10000", "11110", "00001", "00001", "10001", "01110" };
+    static readonly string[] D4 = { "00010", "00110", "01010", "10010", "11111", "00010", "00010" };
+    static readonly string[] D8 = { "01110", "10001", "10001", "01110", "10001", "10001", "01110" };
+    static readonly string[][] NUM548 = { D5, D4, D8 };
+    int n548Start = -1;
+
+    // minuto 1, do segundo 15 ao 45 (fora dos minutos da cruz e da engrenagem)
+    bool Num548Visible()
+    {
+        if (bench) return true;
+        int m = (int)(elapsedNow / 60); double s = elapsedNow % 60;
+        return m == 1 && s >= 15 && s < 45;
+    }
+
+    void Draw548(Graphics g, bool preview)
+    {
+        if (n548Start < 0) n548Start = frame;
+        float age = preview ? frame / 33f : (frame - n548Start) / 33f;    // segundos desde que apareceu
+
+        float cell = H * 0.072f;
+        float totalW = 17 * cell;                                          // 3 digitos (5 col) + 2 espacos
+        float x0 = W / 2f - totalW / 2f, y0 = H / 2f - cell * 7 / 2f;
+
+        // brilho vermelho suave atras
+        float gl = 30 + 12 * (float)Math.Sin(frame * 0.12);
+        using (var b = new SolidBrush(Color.FromArgb(40, 120, 0, 10)))
+            g.FillEllipse(b, W / 2f - totalW / 2 - gl, H / 2f - cell * 4 - gl, totalW + gl * 2, cell * 8 + gl * 2);
+
+        for (int d = 0; d < 3; d++)
+        {
+            float baseX = x0 + d * 6 * cell;                               // 5 colunas + 1 de espaco
+            var pat = NUM548[d];
+            for (int row = 0; row < 7; row++)
+                for (int col = 0; col < 5; col++)
+                {
+                    if (pat[row][col] != '1') continue;
+                    float tx = baseX + col * cell + cell / 2, ty = y0 + row * cell + cell / 2;
+
+                    // "personalidade" fixa de cada celula (onde ela comeca e quando se encaixa)
+                    int h = (((d * 131 + row) * 92821) ^ (col * 68917)) & 0xFFFF;
+                    float delay = (h & 255) / 255f * 1.4f;                 // cada peca se encaixa num tempo
+                    float form = Math.Max(0, Math.Min(1, (age - delay) * 1.7f));
+                    float ease = form * form * (3 - 2 * form);             // suaviza a chegada
+
+                    // comeca espalhada longe e voa pro lugar
+                    double ang = (h % 628) / 100.0; float rad = (1 - ease) * (H * 0.7f);
+                    float sx = W / 2f + (float)Math.Cos(ang) * rad, sy = H / 2f + (float)Math.Sin(ang) * rad;
+                    float px = sx + (tx - sx) * ease, py = sy + (ty - sy) * ease;
+
+                    // ja encaixada: treme de leve e pulsa
+                    if (form >= 1) { px += (float)(Math.Sin(frame * 0.3 + h) * 1.5); py += (float)(Math.Cos(frame * 0.27 + h) * 1.5); }
+                    float pulse = 1 + 0.12f * (float)Math.Sin(frame * 0.18 + h);
+                    float size = cell * 1.08f * pulse * (0.3f + 0.7f * ease);
+
+                    // alterna ! e X pra "548" ser feito dos dois
+                    if (((d + row + col) & 1) == 0) BlitWarn(g, size, px, py);
+                    else BlitX(g, XFor(size), px, py);
+                }
         }
     }
 
